@@ -85,6 +85,26 @@ $vscodeCamel = New-Payload @'
 '@
 Assert-Equal "VS Code legacy camelCase payload -> Copilot" "Copilot" (Detect-IDE -InputObject $vscodeCamel)
 
+# 1e: VS Code 1.148.x (2026-11-28 regression). The Copilot harness's documented
+#     "VS Code compatible" PreToolUse payload (docs.github.com hooks-reference)
+#     is hook_event_name/session_id/timestamp(ISO string)/cwd/tool_name/
+#     tool_input - it has NO tool_use_id field. 1.148's adapter now INJECTS a
+#     Claude-style "call_<24hex>" tool_use_id with no "__vscode-" suffix, which
+#     kills both the Signal 0b suffix fingerprint and Signal 7's
+#     "timestamp AND NOT tool_use_id" rule. Exact payload captured in
+#     2026-11-29.claude.records.jsonl (session 2ad09bbf).
+$vscode1148 = New-Payload @'
+{"hook_event_name":"PreToolUse","session_id":"2ad09bbf-31a4-4b02-8f7e-9e9e91f76b99","timestamp":"2026-11-29T07:35:45.489Z","cwd":"c:\\git\\cc\\pretoolhook","tool_use_id":"call_197e3d3653834de5aef46dac","tool_name":"Bash","tool_input":{"description":"Delete C:\\temp\\a.txt","command":"remove-item C:\\temp\\a.txt"}}
+'@
+Assert-Equal "VS Code 1.148 payload (injected call_* tool_use_id) -> Copilot" "Copilot" (Detect-IDE -InputObject $vscode1148)
+
+# 1f: the same 1.148 shape on a read-only tool (the payload that got the
+#     wrong log file AND the wrong strictness path).
+$vscode1148Read = New-Payload @'
+{"hook_event_name":"PreToolUse","session_id":"2ad09bbf-31a4-4b02-8f7e-9e9e91f76b99","timestamp":"2026-11-29T07:37:28.969Z","cwd":"c:\\git\\cc\\pretoolhook","tool_use_id":"call_64392c0bced8408bbf874b35","tool_name":"Grep","tool_input":{"pattern":"function Detect-IDE"}}
+'@
+Assert-Equal "VS Code 1.148 Grep payload -> Copilot" "Copilot" (Detect-IDE -InputObject $vscode1148Read)
+
 # =============================================================================
 # Part 2: Detect-IDE - Claude Code CLI must NOT be mistaken for Copilot
 # =============================================================================
@@ -185,6 +205,34 @@ try {
 }
 finally {
     if (Test-Path $tempLogDir) { Remove-Item -Path $tempLogDir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# =============================================================================
+# Part 5: Logger - the VS Code 1.148 payload must also land in .copilot.*
+#         (2026-11-29 regression: it went to .claude.log instead)
+# =============================================================================
+Write-Host ""
+Write-Host "=== Logger: VS Code 1.148 record/log file suffix ===" -ForegroundColor Cyan
+
+$ide1148 = Detect-IDE -InputObject $vscode1148
+$classify1148 = [PSCustomObject]@{
+    Decision = "allow"; Reason = "read-only"; ExitCode = 0
+    IDE = $ide1148; ToolName = "Bash"; Command = "remove-item C:\temp\a.txt"
+    SubResults = @(); IsSkipped = $false; IsUnknown = $false
+}
+
+$tempLogDir2 = Join-Path ([System.IO.Path]::GetTempPath()) ("prehook-ide-test-" + [guid]::NewGuid().ToString("N"))
+try {
+    Write-RecordEntry -RawInput $vscode1148 -ClassifyResult $classify1148 -LogDir $tempLogDir2 -IDE $ide1148
+    Write-LogEntry -RawInput $vscode1148 -ClassifyResult $classify1148 -Elapsed ([TimeSpan]::FromMilliseconds(412)) -LogDir $tempLogDir2 -IDE $ide1148
+
+    Assert-Equal "1.148 record written to .copilot.records.jsonl" 1 @(Get-ChildItem -Path $tempLogDir2 -Filter "*.copilot.records.jsonl" -File -ErrorAction SilentlyContinue).Count
+    Assert-Equal "1.148 log written to .copilot.log"             1 @(Get-ChildItem -Path $tempLogDir2 -Filter "*.copilot.log" -File -ErrorAction SilentlyContinue).Count
+    Assert-Equal "1.148 record NOT in .claude fallback"          0 @(Get-ChildItem -Path $tempLogDir2 -Filter "*.claude.records.jsonl" -File -ErrorAction SilentlyContinue).Count
+    Assert-Equal "1.148 log NOT in .claude fallback"             0 @(Get-ChildItem -Path $tempLogDir2 -Filter "*.claude.log" -File -ErrorAction SilentlyContinue).Count
+}
+finally {
+    if (Test-Path $tempLogDir2) { Remove-Item -Path $tempLogDir2 -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # =============================================================================

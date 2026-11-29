@@ -192,6 +192,41 @@ holds**; three amendments:
    the clean reason. Not fixable from the hook; verification recipes in §6
    should expect JSON-looking prompts on Copilot, not treat them as failure.
 
+### 7.4 Detection amendment (2026-11-29, VS Code 1.148 broke Q2's fallback rule)
+
+Symptom: VS Code Copilot decisions were appended to `yyyy-MM-dd.claude.log`
+(`IDE:ClaudeCode`) instead of `.copilot.log`, and took the ClaudeCode strictness
+path — `remove-item C:\temp\a.txt` classified `read-only` → `allow`.
+
+Cause: **the harness contract moved again**, not an implementation deviation.
+Q2's fallback (`timestamp` ∧ ¬`tool_use_id` → Copilot) was written for 1.141-era
+payloads. VS Code 1.148 re-added a `tool_use_id` — a Claude-style
+`call_<24hex>` with **no** `__vscode-` suffix — while still omitting
+`transcript_path`. That killed Signal 0b (suffix) *and* the Q2 fallback, leaving
+the signals 1–3 vote at 2–0 ClaudeCode. Census of 10738 recorded payloads
+(`c:\temp\logs\prehook`): the mislabeled shape appears only on 2026-11-28/29,
+i.e. it began with 1.148.
+
+Fix (Q2 precedence amended, camelCase `toolName` / `__vscode-` / DSH / `turn_id`
+unchanged): the fallback is now **Signal 8 — `timestamp` holds an ISO-8601 string
+AND `permission_mode` is absent AND no `dsh` marker → Copilot**. It anchors on the
+documented contract instead of `tool_use_id`, which VS Code has now changed twice:
+the Copilot `preToolUse` "VS Code compatible" payload
+(docs.github.com/en/copilot/reference/hooks-reference) is
+`hook_event_name`/`session_id`/`timestamp`(ISO 8601 string)/`cwd`/`tool_name`/
+`tool_input` — no `tool_use_id`, no `permission_mode` — while the Claude Code
+payload always carries `permission_mode` and never a `timestamp` (0 of 22 real
+recorded payloads; the 235 "Claude + timestamp + `.claude` transcript" records are
+all `call_testNNN` fixtures, and Signal 4 resolves them first anyway). The `dsh`
+guard keeps a bridge payload with an unrecognized `harness` value out of the
+Copilot branch (pins `test-cases.dsh.ps1` 1d).
+
+Pinned by `test/config/live/test-cases.ide-detect.ps1` 1e/1f (payloads captured
+from `2026-11-29.claude.records.jsonl`) and Part 5 (log-suffix assertion).
+RED record: 17 checks / 15 pass / **2 fail** — exactly the two new 1.148 cases.
+GREEN: ide-detect 21/21, harness-contracts 58/58, full suite 1706/1706.
+Docs updated: `docs/INSTALL.md` detection list.
+
 Branch hygiene notes: `feature/tier-integrity`'s two commits (24c4917
 static-allowlist pins, 08d6bfb git subcommand config) are **not** in this
 base — both are `config.json`/fixture-only, production already carries them

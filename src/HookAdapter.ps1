@@ -32,19 +32,26 @@ function Detect-IDE {
     # (PascalCase hook_event_name, ISO timestamp, tool_use_id). The transcript_path
     # is the only field that reliably identifies the IDE.
     #
-    # Signal 7: "timestamp" present while "tool_use_id" is ABSENT (decisive)
-    #   -> Copilot. Needed because VS Code 1.141.x stopped sending BOTH
-    #   tool_use_id and transcript_path, which left signals 0b/4 dead and made
-    #   every VS Code payload fall through to the 1-1 majority tie (-> ClaudeCode).
-    #   Census of 17104 recorded payloads (c:\temp\logs\prehook):
-    #     Claude Code CLI: "timestamp" NEVER present (0/8236),
-    #                      "tool_use_id" ALWAYS present (8236/8236)
-    #     VS Code Copilot: "timestamp" ALWAYS present, "tool_use_id" absent (1.141+)
-    #   So the pair is a clean inverse. Codex (turn_id) and DSH (dsh) also carry a
-    #   timestamp, but both also carry tool_use_id AND are caught by their own
-    #   decisive signals before this point.
+    # Signal 8: ISO-8601 "timestamp" present AND "permission_mode" absent
+    #   (decisive) -> Copilot. Replaces the 1.141-era Signal 7 rule
+    #   ("timestamp AND NOT tool_use_id"), which VS Code 1.148 broke by
+    #   injecting a Claude-style "call_<24hex>" tool_use_id (no "__vscode-"
+    #   suffix) into the Copilot payload while still omitting transcript_path.
+    #   The documented contract is the anchor now: the Copilot "VS Code
+    #   compatible" preToolUse payload (docs.github.com/en/copilot/reference/
+    #   hooks-reference) is hook_event_name / session_id / timestamp (ISO 8601
+    #   string) / cwd / tool_name / tool_input - it has NO tool_use_id and NO
+    #   permission_mode field. Claude Code's payload always carries
+    #   permission_mode + transcript_path and NEVER a timestamp.
+    #   Census of 10738 recorded payloads (c:\temp\logs\prehook, 2026-11-29):
+    #     Claude Code CLI : timestamp present 0/22 (permission_mode 22/22)
+    #     Copilot shapes  : ISO timestamp present in every non-Claude family
+    #     "Claude + timestamp + .claude transcript" = 235 records, all
+    #     call_testNNN test fixtures, and Signal 4 resolves them first anyway.
+    #   Codex (turn_id) and DSH (dsh) also carry a timestamp but are caught by
+    #   their own decisive signals earlier.
     #
-    # Majority vote wins for signals 1-3. If signal 4 or 7 fires, it may override.
+    # Majority vote wins for signals 1-3. If signal 4 or 8 fires, it overrides.
     # Default tie goes to "ClaudeCode".
     #
     # Signal -1 (decisive, quad-contract migration F1 2026-11-14): camelCase
@@ -145,17 +152,25 @@ function Detect-IDE {
         }
     }
 
-    # Signal 7: "timestamp" present AND "tool_use_id" absent -> Copilot (decisive)
-    # VS Code 1.141.x dropped both tool_use_id and transcript_path, so signals
-    # 0b and 4 are dead for it and the signals 1-3 vote lands 1-1 (-> ClaudeCode).
-    # Claude Code CLI never sends "timestamp" and always sends "tool_use_id", so
-    # this pair cleanly separates the two. Checked by property PRESENCE (not
-    # truthiness) because ConvertFrom-Json turns an ISO timestamp into a
-    # System.DateTime and an epoch 0 would be falsy.
+    # Signal 8: ISO-8601 "timestamp" present AND "permission_mode" absent
+    #   -> Copilot (decisive). Replaces the 1.141-era Signal 7 rule
+    #   ("timestamp AND NOT tool_use_id"): VS Code 1.148 started injecting a
+    #   Claude-style "call_<24hex>" tool_use_id (no "__vscode-" suffix) into the
+    #   Copilot payload while still omitting transcript_path, which made the old
+    #   pairing dead and sent every Copilot decision to .claude.log.
+    #   Checked by property PRESENCE (not truthiness) because ConvertFrom-Json
+    #   turns an ISO timestamp into a System.DateTime and an epoch 0 is falsy.
     $hasTimestamp = $InputObject.PSObject.Properties.Name -contains "timestamp"
-    $hasToolUseId = ($InputObject.PSObject.Properties.Name -contains "tool_use_id") -and
-                    -not [string]::IsNullOrWhiteSpace([string]$InputObject.tool_use_id)
-    if ($hasTimestamp -and -not $hasToolUseId) {
+    $tsValue = if ($hasTimestamp) { $InputObject.timestamp } else { $null }
+    $tsIsIso = ($tsValue -is [datetime]) -or
+               ($tsValue -is [string] -and $tsValue -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}')
+    $hasPermissionMode = $InputObject.PSObject.Properties.Name -contains "permission_mode"
+    # A `dsh` marker - even with an unrecognized harness value - means the
+    # payload came from a bridge, not from the Copilot harness (the documented
+    # Copilot payload has no `dsh` field). Let those fall through to the
+    # majority vote instead of re-labelling them.
+    $hasDshMarker = $InputObject.PSObject.Properties.Name -contains "dsh"
+    if ($tsIsIso -and -not $hasPermissionMode -and -not $hasDshMarker) {
         return "Copilot"
     }
 

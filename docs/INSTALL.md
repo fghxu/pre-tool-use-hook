@@ -228,17 +228,29 @@ Key differences from Claude Code CLI:
 > both `tool_use_id` and `transcript_path` are gone, and the tool names changed to
 > Claude Code's (`Bash`, `Read`, `Grep`, `Glob`, `Write`). The shape above is the
 > pre-1.141 payload, still handled for older installs.
+>
+> **VS Code 1.148.x changed it again.** It re-added a `tool_use_id`, but a
+> Claude-style `call_<24hex>` value with **no** `__vscode-` suffix, while still
+> omitting `transcript_path`. That killed both the suffix fingerprint and the
+> 1.141 "timestamp without tool_use_id" rule, so Copilot decisions were logged as
+> ClaudeCode (2026-11-29).
 
 The hook's `Detect-IDE` function identifies VS Code Copilot by, in order:
-1. `tool_use_id` containing `__vscode-` (pre-1.141),
-2. `transcript_path` containing `GitHub.copilot-chat` (pre-1.141),
-3. `timestamp` **present** while `tool_use_id` is **absent** (1.141+).
+1. camelCase `toolName` present (Copilot harness / Copilot CLI),
+2. `tool_use_id` containing `__vscode-` (deprecated VS Code Local harness),
+3. `transcript_path` containing `GitHub.copilot-chat` (pre-1.141),
+4. `timestamp` holding an **ISO-8601 string** while `permission_mode` is **absent**
+   and no `dsh` marker is present (1.141+ and 1.148+).
 
-Rule 3 is safe because the two CLIs are exact inverses on those fields: Claude Code
-CLI never sends `timestamp` (0 of 8236 recorded payloads) and always sends
-`tool_use_id` (8236 of 8236), while VS Code Copilot always sends `timestamp`. Codex
-(`turn_id`) and the DeepSeek Harness (`dsh`) carry a timestamp too, but both also
-carry `tool_use_id` and are caught earlier by their own decisive signals.
+Rule 4 anchors on the documented contract rather than on `tool_use_id`, which VS Code
+has now changed twice. The Copilot `preToolUse` "VS Code compatible" payload
+([hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference)) is
+`hook_event_name` / `session_id` / `timestamp` (ISO 8601 string) / `cwd` /
+`tool_name` / `tool_input` — it has neither `tool_use_id` nor `permission_mode`,
+whereas the Claude Code payload always carries `permission_mode` and never a
+`timestamp` (0 of 22 real recorded payloads). Codex (`turn_id`) and the DeepSeek
+Harness (`dsh`) carry a timestamp too, but both are caught earlier by their own
+decisive signals.
 
 ### Step 2: Configure the Hook
 
