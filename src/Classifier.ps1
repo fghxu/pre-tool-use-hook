@@ -54,11 +54,12 @@ function Get-ToolGatePaths {
 
     $paths = [System.Collections.Generic.List[string]]::new()
 
-    # 1) exact mapping
+    # 1) exact mapping (F1: raw key first, then kebab'd lookup key)
     if (Get-Member -InputObject $Config -Name 'path_tool_mapping' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
         $ptm = $Config.path_tool_mapping
-        if ($ptm -and ($ptm.PSObject.Properties.Name -contains $ToolName)) {
-            foreach ($p in @(Get-InputFieldValues -RawInput $RawInput -FieldPath $ptm.$ToolName)) {
+        $ptmField = Get-MappedToolNameField -ToolName $ToolName -Mapping $ptm
+        if ($ptmField) {
+            foreach ($p in @(Get-InputFieldValues -RawInput $RawInput -FieldPath $ptmField)) {
                 if ($p) { $paths.Add([string]$p) }
             }
         }
@@ -180,6 +181,10 @@ function Test-ToolNameFilter {
         [PSCustomObject]$Config
     )
 
+    # F1 (2026-11-14): list membership matches the RAW name OR its kebab'd
+    # lookup key (runInTerminal hits the run_in_terminal entry). The raw name
+    # flows through the rest of the pipeline and the logs unchanged.
+
     # -- Check ignore list (handle both "ignore_tool_name" and typo "ingore_tool_name") --
     $ignoreList = $null
     if ($Config.ignore_tool_name) {
@@ -189,7 +194,7 @@ function Test-ToolNameFilter {
         $ignoreList = $Config.ingore_tool_name
     }
 
-    if ($ignoreList -and $ToolName -in $ignoreList) {
+    if (Test-ToolNameListMatch -ToolName $ToolName -List $ignoreList) {
         return "skip"
     }
 
@@ -202,14 +207,14 @@ function Test-ToolNameFilter {
         $interceptList = $Config.intecept_tool_name
     }
 
-    if ($interceptList -and $ToolName -in $interceptList) {
+    if (Test-ToolNameListMatch -ToolName $ToolName -List $interceptList) {
         return "classify"
     }
 
     # -- Check strictness-gated list (strictness_gated_tool_name) --
     # v2 (2026-08-26): returns "gated" so Invoke-Classify can run the path-aware
     # gate (Resolve-ToolGate) with the raw payload. system_paths is absolute.
-    if ($Config.strictness_gated_tool_name -and $ToolName -in $Config.strictness_gated_tool_name) {
+    if (Test-ToolNameListMatch -ToolName $ToolName -List $Config.strictness_gated_tool_name) {
         return "gated"
     }
 
@@ -316,6 +321,27 @@ function Repair-ResultProperties {
         }
     }
 
+    return $Result
+}
+
+# =============================================================================
+# Add-OverrideLlmActiveStamp (helper, 2026-10-16 A5)
+#
+# Stamps ClassifyResult.OverrideLlmActive for the LLM merge's index-0 carve-out
+# (design D3). Primary-domain approximation for whole-command (unlisted) flags;
+# per-sub gated flags carry their own OverrideLlm stamp (Resolver A4). Only the
+# full-pipeline return sites are stamped - the merge's scope gate already excludes
+# the fast paths (no sub-commands => out of scope).
+# =============================================================================
+
+function Add-OverrideLlmActiveStamp {
+    param(
+        [PSCustomObject]$Result,
+        [PSCustomObject]$Config,
+        [string]$Domain
+    )
+    $active = (Get-EffectiveStrictness -Config $Config -Domain $Domain) -eq 'normal_override_llm'
+    $Result | Add-Member -MemberType NoteProperty -Name 'OverrideLlmActive' -Value $active -Force
     return $Result
 }
 
@@ -431,10 +457,15 @@ function Invoke-Classify {
     }
 
     if ($filterResult -eq "unknown") {
+        # F2 policy flip (2026-11-14, quad-contract migration Q3): an unknown
+        # tool name is a DECISION (ask), not a Fatal failure. Exit 0 so every
+        # harness parses the JSON verdict and prompts; exit 2 is reserved for
+        # Fatal failures (unparseable input, bad config, no extractable
+        # command). Codex maps the ask to deny+systemMessage in Format-Output.
         return (Repair-ResultProperties ([PSCustomObject]@{
             Decision    = "ask"
             Reason      = "unknown tool: $toolName - not in intercept or ignore list"
-            ExitCode    = 2
+            ExitCode    = 0
             IDE         = $IDE
             ToolName    = $toolName
             Command     = ""
@@ -452,8 +483,11 @@ function Invoke-Classify {
     if (Get-Member -InputObject $Config -Name 'path_tool_mapping' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
         $pathMapping = $Config.path_tool_mapping
     }
-    if ($pathMapping -and ($pathMapping.PSObject.Properties.Name -contains $toolName)) {
-        $fieldPath = $pathMapping.$toolName
+    $fieldPath = $null
+    if ($pathMapping) {
+        $fieldPath = Get-MappedToolNameField -ToolName $toolName -Mapping $pathMapping
+    }
+    if ($fieldPath) {
         # Extract ALL target paths. A mapping segment may end with [*] to
         # enumerate a JSON array (multi_replace_string_in_file ->
         # tool_input.replacements[*].filePath); scalar dot-paths yield one path.
@@ -911,7 +945,7 @@ function Invoke-Classify {
                     if ($sr.MatchedPattern -eq 'redirection-target') { continue }
                     if ($sr.Tier -eq 'unclassified') { $sr.Tier = 'read_only' }
                 }
-                return (Repair-ResultProperties ([PSCustomObject]@{
+                $r = Add-OverrideLlmActiveStamp (Repair-ResultProperties ([PSCustomObject]@{
                     Decision    = "allow"
                     Reason      = "read-only (PowerShell AST arbitration)"
                     ExitCode    = 0
@@ -921,7 +955,8 @@ function Invoke-Classify {
                     SubResults  = $subResults.ToArray()
                     IsSkipped   = $false
                     IsUnknown   = $false
-                }))
+                })) $Config $domain
+                return $r
             }
         }
 
@@ -978,7 +1013,7 @@ function Invoke-Classify {
             $reason += ". Pipeline: $pipelineChain"
         }
 
-        return (Repair-ResultProperties ([PSCustomObject]@{
+        $askResult = Add-OverrideLlmActiveStamp (Repair-ResultProperties ([PSCustomObject]@{
             Decision    = "ask"
             Reason      = $reason
             ExitCode    = 0
@@ -988,11 +1023,12 @@ function Invoke-Classify {
             SubResults  = $subResults.ToArray()
             IsSkipped   = $false
             IsUnknown   = $false
-        }))
+        })) $Config $domain
+        return $askResult
     }
 
     # All commands are read-only - allow
-    return (Repair-ResultProperties ([PSCustomObject]@{
+    $allowResult = Add-OverrideLlmActiveStamp (Repair-ResultProperties ([PSCustomObject]@{
         Decision    = "allow"
         Reason      = "read-only"
         ExitCode    = 0
@@ -1002,7 +1038,8 @@ function Invoke-Classify {
         SubResults  = $subResults.ToArray()
         IsSkipped   = $false
         IsUnknown   = $false
-    }))
+    })) $Config $domain
+    return $allowResult
 }
 
 # =============================================================================

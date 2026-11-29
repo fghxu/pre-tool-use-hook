@@ -19,7 +19,7 @@ For anything touching patterns or prefixes, run the full differential (`src/Run-
 | `version` | Config schema version. | Informational. |
 | `description` | Human-readable summary. | Informational. |
 | `log_file_path` | Directory for per-day hook logs (`C:\temp\logs\prehook\`). | Must exist / be writable. These logs are the source for "unknown command" analysis. |
-| `global_modifying_strictness` | `normal` or `strict` (or `loose`). Global strictness — renamed from `modifying_strictness` 2026-07-28; the loader **rejects** the legacy key fail-closed. Governs redirect-write policy and some AWS/mixed cases. Per-domain `commands.<domain>.modifying_strictness` keeps the old name. | Test suites run both values (`-Strictness normal/strict`); changes here shift redirect-suite results. |
+| `global_modifying_strictness` | `normal` or `strict` (or `loose`, or `normal_override_llm` since 2026-10-16 — see §10). Global strictness — renamed from `modifying_strictness` 2026-07-28; the loader **rejects** the legacy key fail-closed. Governs redirect-write policy and some AWS/mixed cases. Per-domain `commands.<domain>.modifying_strictness` keeps the old name. | Test suites run both values (`-Strictness normal/strict`); changes here shift redirect-suite results. |
 | `risk_legend` | Text descriptions of low/medium/high. | Documentation only — not read by logic. |
 
 ## 2. `editable_paths` / `system_paths` — write + deletion path policy
@@ -49,6 +49,37 @@ If NO filesystem target can be extracted (e.g. `Remove-Item -Filter *.tmp`, or a
 - Windows backslashes are JSON-escaped twice: `"C:\\\\temp\\\\"` → regex `C:\\temp\\`. A trailing single backslash is an invalid regex escape — always end a directory pattern with a doubled backslash (`\\\\`).
 - Entries are regex, not plain prefixes — escape `(` `)` etc. (see the `Program Files \(x86\)` entry).
 - Overlap between the two lists: system_paths wins (checked first in both the redirect analysis and the deletion ladder).
+
+## 2.5 `workspace_roots` — VS Code multi-root folders treated as the CWD
+
+**What it does:** VS Code hands the hook exactly one `cwd`, but a window can open several folders ("Add Folder to Workspace" / a `.code-workspace` file). With this block enabled, every folder of the VS Code workspace that contains the CWD is treated **exactly** like the CWD by the path policy — same `'under workspace folder'` reason, same rungs of the ladder (redirect target, deletion, file-tool write, and the Stage-2 `path_guard_denied` veto in `LlmReview`). This is what stops `git -C 'C:\git\cc\kimi' commit -m "test"` from being escalated to `ask` just because `kimi` is a *second* folder of the same window.
+
+```json
+"workspace_roots": {
+  "enabled": true,
+  "discover": ["vscode"],
+  "paths": ["d:\\scratch\\shared-lib"]
+}
+```
+
+| Field | Type | Default | Purpose |
+|---|---|---|---|
+| `enabled` | bool | `false` | Master switch. `false` (or an absent block) = byte-identical to before this feature. |
+| `discover` | string[] | `["vscode"]` | Workspace sources to auto-discover. Implemented set is `{ "vscode" }`; an unknown name throws fail-closed. `[]` disables discovery (explicit `paths` only). `vscode` also covers VS Code Insiders. |
+| `paths` | string[] | `[]` | Extra folders to adopt unconditionally (plain paths or `file:///…` URIs; relative entries resolve against the CWD). |
+
+- **VS Code only.** The whole feature is gated on `IDE = Copilot`. Claude Code, Codex, and DSH have no multi-folder workspace, so their CWD stays the single source of truth — the block is ignored for them (no error).
+- **How discovery works:** `Add-WorkspaceRoots` reads `%APPDATA%\Code\User\workspaceStorage\*\workspace.json` (+ `Code - Insiders`), newest entry first, and stops at the first entry whose folders contain the CWD. Single-folder windows expose `{"folder": <uri>}`; multi-root windows point at a `.code-workspace` file whose `folders[].path` (or `uri`) entries are read — mixed plain paths and `file:///…` URIs are both handled, and relative entries resolve against the workspace file.
+- **Never adopts an unrelated workspace.** If the CWD is not inside any stored workspace, nothing is added (it does not fall back to "the most recently used window"). Folders are de-duplicated case-insensitively and normalized to a trailing separator.
+- **Fail-open on the source data, fail-closed on the schema.** Missing/corrupt `workspace.json`, an unreadable `.code-workspace`, or a missing storage dir simply contribute nothing (the hook prints a note to stderr only if the function itself throws). Bad config types (`enabled: "yes"`, `paths: "d:\\x"`, `discover: ["intellij"]`) throw at load time like every other block.
+- **Cost (measured, 2026-10-21, 78 stored workspaces):** the scan is live on every hook call.
+  - ~12 ms of real work: enumerate `workspaceStorage` (~11 ms, irreducible) + one `workspace.json` read when the CWD is a workspace folder.
+  - ~5 ms observed when the function is already warm in-process.
+  - ~60 ms for the *first* call in a fresh process — and every hook call is a fresh process. Most of that is PowerShell's per-function first-invocation cost (any function costs 13-26 ms on its first call, e.g. `Detect-IDE`), not I/O.
+  - **End-to-end:** ~880-905 ms per hook call with the feature on vs ~847-874 ms with it off = **~30-45 ms added**, in a hook whose soft budget is 500 ms and whose LLM path takes 6-7 s. There is deliberately no cache file: a stale cache would widen the path policy in the *unsafe* direction.
+  - Implementation notes: `DirectoryInfo` enumeration (its `LastWriteTimeUtc` comes free from the enumeration buffer) + `GetFiles('workspace.json')` instead of `File.Exists` + `GetLastWriteTimeUtc`, and fixed-width-tick keys sorted with `[Array]::Sort` instead of `PSCustomObject` + `Sort-Object` — together they halved the warm cost (9.5 ms -> 5 ms).
+- Not a security boundary change you get for free — it only ever widens "writable" to the folders you already opened in the same VS Code window.
+- Testing: `test/config/workspace-roots/Run-Tests.ps1` (schema, URI forms, IDE gate, discovery against a fake `workspaceStorage` tree, path-policy rungs, and two end-to-end `Hook.ps1` spawns; no network, no live config).
 
 ## 3. `safe_expressions`
 
@@ -131,6 +162,9 @@ by the global value. The effective gate mode is:
   is `strict`; otherwise the value of `tool_name_modifying_strictness`.
 - Global `loose` **never** loosens the tool gate (a loose global with the default tool value
   `normal` still behaves as `normal`).
+- Global `normal_override_llm` (2026-10-16) is a **normal-family** value: it never forces the
+  gate strict and never loosens it. The gate mode comes only from `tool_name_modifying_strictness`
+  (pinned by the `test/config/llm-override-tools/` T33 suites).
 
 | Effective mode | system_paths | foreign (not editable/CWD) | editable / CWD | path unextractable |
 |---|---|---|---|---|
@@ -230,19 +264,46 @@ auto-approve day-to-day (e.g. `git add`) while still prompting under strict.
 
 ### Per-domain `modifying_strictness` + the global guard
 
-Any domain may set its own `"modifying_strictness": "strict" | "normal" | "loose"`.
+Any domain may set its own `"modifying_strictness"` — legal values (2026-10-16):
+
+| value | family | effect |
+|---|---|---|
+| `strict` | forcing | Forces EVERY domain when global; gated tier asks; AWS flag-stripping off. |
+| `loose` | forcing | Forces EVERY domain when global; unrecognized parameter values auto-allow. |
+| `normal` | normal-family | Default. Per-domain values take effect; absent domain key inherits the global. |
+| `normal_override_llm` | normal-family | Same local decisions as `normal`, PLUS the LLM-merge override powers below (2026-10-16). |
+
 The global key is now **`global_modifying_strictness`** (top level); the per-domain
 key keeps the old name. The effective strictness for a domain is resolved by
 `Get-EffectiveStrictness`:
 
 1. Global `global_modifying_strictness` is `strict` or `loose` → that value **forces every domain**.
-2. Global is `normal` → the domain's own value (absent → `normal`).
+2. Global is normal-family (`normal` / `normal_override_llm`) → the domain's own value
+   (absent → **inherit the global normal-family value**, changed 2026-10-16 from the
+   old hardcoded `normal` fallback).
 
 Effective strictness drives three things: the `strictness_gated` tier, AWS CLI
-flag-stripping (active only when the AWS domain is effectively normal), and
+flag-stripping (active only when the AWS domain is effectively normal-family), and
 parameter_commands unrecognized-value handling (asks unless effectively loose).
 Path policy (`system_paths` / `editable_paths` / CWD) is cross-domain and always
 uses the **global** value.
+
+**What `normal_override_llm` adds** (design 2026-10-16; needs `llm_second_opinion.enabled`
+to matter): two new arms in the LLM merge, inserted after the trusted/editable
+suppression arms and before the legacy `strict_gate_override_llm` arm. (1) A
+sub-command whose local tier is `strictness_gated` and whose effective strictness is
+`normal_override_llm` (stamped `OverrideLlm` on the sub-result) has its LLM
+`modifying` flag **suppressed as policy** — unless the sub-command text contains a
+literal `system_paths` token, in which case the veto stands and is recorded in
+`path_guard_denied`. (2) An index-0 (whole-block) flag is attributed to a locally
+validated editable redirect when the block has one (`redirection-target` sub-result
+with tier `editable_path`, no system-path literal in the command); otherwise the
+P3 "unlisted part of the block" ask stands. Suppressed-by-override entries are marked
+`(override)` in the veto reason. Everything else is unchanged: `strict`/`loose`
+forcing, path policy, the tool gate (`tool_name_modifying_strictness` never sees the
+4th value), trusted/editable arms, and LLM-DOWN/UNUSABLE forced asks. Rollout
+recipe: keep the global at `normal` and flip one domain, e.g.
+`"commands": { "Linux": { "modifying_strictness": "normal_override_llm", ... } }`.
 
 Every shipped domain carries an explicit `"modifying_strictness": "normal"` (same
 effect as inheriting normal) so the knob is visible exactly where you would change
@@ -300,14 +361,28 @@ two verdicts are compared. The LLM can only ever **escalate** an `allow` to
 |-------|---------|
 | `enabled` | Master switch (bool). When true, `base_uri` and `model` are required (loader throws otherwise). |
 | `level` | `all` = check every command · `complex_commands` = check only blocks with ≥ `complex_min_subcommands` decomposed sub-commands (a pipe implies 2+) · `complex_remote` = the `complex_commands` rule AND a `remote_indicators` match. Unknown value → loader throws (fail-closed). |
-| `base_uri` / `model` | OpenAI-compatible gateway; the hook POSTs to `{base_uri}/v1/chat/completions`. |
-| `api_key` | Optional; sent as `Authorization: Bearer …` only when non-empty. Empty for a local gateway. |
+| `base_uri` / `model` | LLM endpoint. The transport dialect is picked from `base_uri` (see below): an OpenAI-compatible gateway POSTs to `{base_uri}/v1/chat/completions`; a Bedrock Anthropic Messages base URI POSTs to `{base_uri}/v1/messages`. |
+| `api_key` | Optional; OpenAI-compatible endpoints get `Authorization: Bearer …`, Anthropic endpoints get `x-api-key: …` (plus `anthropic-version: 2023-06-01`). Nothing is sent when empty — fine for a local gateway. |
 | `timeout_ms` | LLM wait budget (default 12000). When the feature is enabled, the hook's hard cap becomes `timeout_ms + 2000` (3000 ms otherwise). |
 | `temperature` / `max_tokens` | Sampling parameters (defaults 0.0 / 64 — raised from 16 in phase II because attributed JSON answers are longer; a token cap is never a target, a well-behaved model stops after the closing `}`). |
 | `complex_min_subcommands` | Integer ≥ 1 (default 2). What "complex" means for the two complex levels. |
 | `attributed_verdicts` | Bool (default true; non-bool → loader throws). Phase II: the LLM also receives the numbered sub-command list and answers `{"modifying":[indices]}`; see the suppression table below. `false` restores the phase-I binary prompt/veto. |
 | `json_mode` | Bool (default false; non-bool → loader throws). Phase III (2026-08-03): send `response_format: {"type":"json_object"}` on **attributed** calls, constraining the model to emit valid JSON — the hard fix for reasoning-leaning models that ignore the output contract and answer with analysis prose (→ unusable → fail-closed ask). Requires gateway support (the local gateway documents it). Ignored for the V1 binary contract (a bare token is not JSON). Pair with the hardened V2 prompt (negative example + first-character rule). |
 | `remote_indicators` | Optional array of regex (case-insensitive), matched against every sub-command AND the full original command text. Defaults: `\baws\b`, `\bkubectl\b`, `\bhelm\b`, `\bterraform\b`, `\bssh\b`, `\bscp\b`, `\bsftp\b`, `\bdocker\b`, `\bcurl\b`, `\bwget\b`, `\bInvoke-RestMethod\b`, `\birm\b`, `\bInvoke-WebRequest\b`, `\biwr\b`, `\bEnter-PSSession\b`, `\bNew-PSSession\b`, `Invoke-Command.*-ComputerName`. **git is deliberately absent (local).** |
+
+**Transport dialects** (2026-11-15) — the request shape is chosen from
+`base_uri`, so no extra config key is needed:
+
+| `base_uri` shape | POST target | Wire format |
+|---|---|---|
+| anything else (e.g. `http://127.0.0.1:3030`, `.../openai/v1`) | `{base_uri}/v1/chat/completions` | OpenAI chat-completions: `messages` carries the system prompt, body has `seed` and—unless the model rejects it—`max_tokens` (`gpt-6.x` gets `max_completion_tokens`); `json_mode` adds `response_format` |
+| `.../anthropic` (Bedrock Messages API, e.g. `https://bedrock-runtime.us-east-1.amazonaws.com/anthropic`) | `{base_uri}/v1/messages` | Anthropic Messages: `system` is a **top-level** field, one `user` message, `max_tokens` required, no `seed` / `response_format`; headers `x-api-key` + `anthropic-version: 2023-06-01` |
+| `.../anthropic/v1/messages`, `.../anthropic/v1`, `https://api.anthropic.com` | that base (with `/messages` appended where needed) | same as above |
+
+The prompts, the response contract (raw `true`/`false`, attributed JSON) and the
+parser are identical across dialects; for Anthropic the answer is read from the
+`content[]` text blocks of the response instead of `choices[0].message.content`.
+`api_key` is required by Bedrock (use a Bedrock API key / bearer token).
 
 **Outcome matrix** (in-scope results only; all forced asks keep exit code 0):
 
@@ -471,6 +546,33 @@ pure observer: useful while mining disagreement rates before trusting forced ask
 this block's `enabled: true` + `base_uri`/`model`, run an in-scope command, and
 check the newest record's `llm.llm2.compare` — mine `disagree` rates before
 relying on the forced asks.
+
+## 10.5.2 `answer_deadline_ms` — per-harness answer deadline (2026-11-14)
+
+**What it does:** caps the total time the hook may take before it must emit a
+Decision, per harness. Kept strictly **below** each harness's bare-default
+kill timer (Copilot and Local kill a registration with no timeout key at
+**30 s** and treat a timeout as fail-open — verdict discarded, normal
+permissions apply). When the deadline fires before the LLM verdict arrives,
+the LLM runspace is abandoned and the Decision degrades **fail-closed** to
+`ask` ("LLM assessment incomplete (<N> ms <Harness> deadline) — fail-closed").
+
+```json
+"answer_deadline_ms": { "Copilot": 28000, "Local": 28000 }
+```
+
+| Rule | Detail |
+|---|---|
+| Keys | Harness labels as detected (`Copilot`, `Local`; `ClaudeCode`/`Codex`/`DSH` allowed but pointless — their bare defaults are 600 s). |
+| Absent key / absent block | No per-harness cap: the LLM `timeout_ms` budget governs, exactly as before this feature. |
+| Validation | Load-time throw on non-int values; Copilot/Local entries must be `< 30000` (bare-default headroom). |
+| Interplay | The existing hard cap (`timeout_ms + 2000`) still applies; the **effective** answer budget is `min(deadline, timeout_ms + 2000)`. The `llm_third_opinion` pair's effective timeout is likewise bounded by the deadline. |
+| Registrations | Hook files/settings carry **no timeout keys** — single source of truth is this file. (The old `7200000` entries in registration files are obsolete and removed.) |
+
+Rationale: harness timeouts are fail-open by contract on **all four**
+harnesses, so the only fail-closed lever the hook owns is "always answer
+before the timer". See ADR `docs/adr/0001-quad-contract-harness-adapter.md`
+and `docs/Updates/Update-2026-11-14-copilot-harness-migration.md`.
 
 ## 10.6 `ask_notification` — toast + sound on ask decisions
 

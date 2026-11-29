@@ -102,7 +102,7 @@ function Write-RecordEntry {
 
     $jsonLine = $record | ConvertTo-Json -Compress -Depth 10
 
-    $ideSuffix = if ($IDE -eq 'Copilot') { 'copilot' } elseif ($IDE -eq 'Codex') { 'codex' } elseif ($IDE -eq 'DSH') { 'dsh' } else { 'claude' }
+    $ideSuffix = if ($IDE -eq 'Copilot') { 'copilot' } elseif ($IDE -eq 'Local') { 'local' } elseif ($IDE -eq 'Codex') { 'codex' } elseif ($IDE -eq 'DSH') { 'dsh' } else { 'claude' }
     $fileName = $localNow.ToString('yyyy-MM-dd') + '.' + $ideSuffix + '.records.jsonl'
     $filePath = Join-Path $LogDir $fileName
 
@@ -190,6 +190,37 @@ function Format-LlmLogBlock {
         $scopeReason = ''
         if (Get-Member -InputObject $LlmLog -Name scope_reason -MemberType Properties -ErrorAction SilentlyContinue) { $scopeReason = "$($LlmLog.scope_reason)" }
         return "  LLM: [ $($LlmLog.sub_command_count) subcommand ] | in_scope=$($LlmLog.in_scope) | level=$lvl | reason=$scopeReason | verdict=$($LlmLog.verdict) effect=$($LlmLog.effect) latency_ms=$($LlmLog.latency_ms)`n"
+    }
+
+    # ----------------------------------------------------------------
+    # R2 trusted/editable PRE-SKIP (2026-10-20 production-log defect): the skip
+    # path never calls the LLM, so the generic SENT/RECV/LOCAL triple rendered an
+    # EMPTY exchange - "LLM-RECV: '' (ms, recovered=False)" plus a blank local
+    # decision - which reads like a failed/empty round-trip. Render ONE
+    # self-documenting line instead: the reason the call was skipped, the
+    # per-index tiers, and the local decision that stands on its own.
+    # ----------------------------------------------------------------
+    if ("$($LlmLog.effect)" -eq 'llm-skipped-trusted-editable') {
+        $sReason = ''
+        if (Get-Member -InputObject $LlmLog -Name scope_reason -MemberType Properties -ErrorAction SilentlyContinue) { $sReason = "$($LlmLog.scope_reason)" }
+        $skipLine = "  LLM           : skipped (all tiers trusted/editable) | [ $($LlmLog.sub_command_count) subcommand ] | level=$($LlmLog.level) | reason=$sReason"
+        $skipTiers = @()
+        if ($LlmLog.tiers -and $LlmLog.tiers.Count -gt 0) {
+            for ($i = 0; $i -lt $LlmLog.tiers.Count; $i++) {
+                $t = "$($LlmLog.tiers[$i])"; if (-not $t) { $t = 'unlabeled' }
+                $skipTiers += "[$($i + 1)]=$t"
+            }
+            $skipLine += " | tiers: " + ($skipTiers -join ' ')
+        }
+        $skipLocal = "$($LlmLog.local_decision)"
+        if (-not $skipLocal) { $skipLocal = 'n/a' }
+        $skipLine += " | local=$skipLocal"
+        # The armed pair is skipped too (D14) - name it only when it exists.
+        if ($null -ne (Get-Member -InputObject $LlmLog -Name llm2 -MemberType Properties -ErrorAction SilentlyContinue)) {
+            $skipLine += " | pair skipped (comparison not applicable)"
+        }
+        $skipLine += " -> FINAL: $($Result.Decision)`n"
+        return $skipLine
     }
 
     $mockMark = if ($LlmLog.mocked) { ' (mock)' } else { '' }
@@ -483,7 +514,7 @@ function Write-LogEntry {
     # Daily file is named by LOCAL computer date so a late-evening run does
     # not roll over to "tomorrow's" file (user is in EST; body timestamps
     # are already local, so the filename should match them).
-    $ideSuffix = if ($IDE -eq 'Copilot') { 'copilot' } elseif ($IDE -eq 'Codex') { 'codex' } elseif ($IDE -eq 'DSH') { 'dsh' } else { 'claude' }
+    $ideSuffix = if ($IDE -eq 'Copilot') { 'copilot' } elseif ($IDE -eq 'Local') { 'local' } elseif ($IDE -eq 'Codex') { 'codex' } elseif ($IDE -eq 'DSH') { 'dsh' } else { 'claude' }
     $logFileName = (Get-Date).ToString('yyyy-MM-dd') + '.' + $ideSuffix + '.log'
     $logFilePath = Join-Path $LogDir $logFileName
 

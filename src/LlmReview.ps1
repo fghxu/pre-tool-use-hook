@@ -477,7 +477,10 @@ function New-LlmRequestBody {
         parameters (LlmResponseMaxTokens, AttributedVerdicts,
         JsonMode, TimeoutMs -> default TimeoutSec); $EndpointConfig supplies
         ONLY transport identity (BaseUri, Model, ApiKey).
-        Returns @{ Uri; BodyJson; TimeoutSec; ApiKey }.
+        Returns @{ Uri; BodyJson; TimeoutSec; ApiKey; Headers; ApiStyle }.
+        Headers carries the transport auth/version headers chosen from the
+        BaseUri dialect (Bearer for OpenAI-compatible, x-api-key +
+        anthropic-version for the Anthropic Messages API).
     #>
     param(
         [Parameter(Mandatory = $true)][string]$Command,
@@ -506,31 +509,86 @@ function New-LlmRequestBody {
         $userPrompt += "`nReply with the JSON object only. The first character of your response must be '{'."
     }
 
-    $body = [ordered]@{
-        model       = $EndpointConfig.Model
-        messages    = @(
+    $baseUri = $EndpointConfig.BaseUri.TrimEnd('/')
+
+    # Two transport dialects (2026-11-15):
+    #   openai    - OpenAI chat-completions. Base URLs seen in the wild:
+    #               http://127.0.0.1:3030, .../v1,
+    #               https://bedrock-runtime.{region}.amazonaws.com/openai/v1
+    #   anthropic - Anthropic Messages API. Bedrock serves it on the
+    #               .../anthropic route as POST {base}/v1/messages with the
+    #               Anthropic wire format and x-api-key + anthropic-version
+    #               headers (no Bearer token, no seed, system prompt top-level).
+    # A full .../anthropic/v1/messages or api.anthropic.com/v1/messages base
+    # URI - and the bare https://api.anthropic.com SDK base - is accepted as-is.
+    $apiStyle = 'openai'
+    if ($baseUri -match '/v1/messages$') {
+        $apiStyle = 'anthropic'; $requestUri = $baseUri
+    }
+    elseif ($baseUri -match '/anthropic(/v1)?$') {
+        $apiStyle = 'anthropic'
+        $requestUri = if ($baseUri -match '/v1$') { "$baseUri/messages" } else { "$baseUri/v1/messages" }
+    }
+    elseif ($baseUri -match '^https?://api\.anthropic\.com$') {
+        $apiStyle = 'anthropic'; $requestUri = "$baseUri/v1/messages"
+    }
+    elseif ($baseUri -match '/v1$') {
+        $requestUri = "$baseUri/chat/completions"
+    }
+    else {
+        $requestUri = "$baseUri/v1/chat/completions"
+    }
+
+    $body = [ordered]@{}
+    if ($apiStyle -eq 'anthropic') {
+        # Messages API: the system prompt is a TOP-LEVEL field (there is no
+        # system role), max_tokens is REQUIRED, and seed/response_format do not
+        # exist (an unknown field is a 400). json_mode is therefore OpenAI-only.
+        $body['model']      = $EndpointConfig.Model
+        $body['max_tokens'] = $Llm1Config.LlmResponseMaxTokens
+        $body['system']     = $sysPrompt
+        $body['messages']   = @(@{ role = 'user'; content = $userPrompt })
+    }
+    else {
+        $body['model']    = $EndpointConfig.Model
+        $body['messages'] = @(
             @{ role = 'system'; content = $sysPrompt },
             @{ role = 'user';   content = $userPrompt }
         )
-        max_tokens  = $Llm1Config.LlmResponseMaxTokens
-        seed        = 0
+        # gpt-6.x on Bedrock rejects max-token and requires max_completion_tokens.
+        $tokenKey = if ($EndpointConfig.Model -match 'gpt-6') {'max_completion_tokens'} else {'max_tokens'}
+        $body[$tokenKey] = $Llm1Config.LlmResponseMaxTokens
+        $body['seed'] = 0
+
+        # JSON mode (config json_mode, default off): constrain the response to be
+        # valid JSON at the API level (response_format: json_object). Attributed
+        # calls only - the V1 contract is a bare token, which is not JSON. This is
+        # the hard fix for reasoning-leaning models that ignore the output
+        # contract and answer with analysis prose (observed 2026-08-03 on BOTH
+        # GLM-5.2 and deepseek-v4-flash -> unusable -> fail-closed ask).
+        if ($attributed -and $Llm1Config.PSObject.Properties['JsonMode'] -and $Llm1Config.JsonMode) {
+            $body['response_format'] = @{ type = 'json_object' }
+        }
     }
-    # JSON mode (config json_mode, default off): constrain the response to be
-    # valid JSON at the API level (response_format: json_object). Attributed
-    # calls only - the V1 contract is a bare token, which is not JSON. This is
-    # the hard fix for reasoning-leaning models that ignore the output
-    # contract and answer with analysis prose (observed 2026-08-03 on BOTH
-    # GLM-5.2 and deepseek-v4-flash -> unusable -> fail-closed ask).
-    if ($attributed -and $Llm1Config.PSObject.Properties['JsonMode'] -and $Llm1Config.JsonMode) {
-        $body['response_format'] = @{ type = 'json_object' }
+
+    $headers = @{}
+    if ($apiStyle -eq 'anthropic') {
+        $headers['anthropic-version'] = '2023-06-01'
+        if ($EndpointConfig.ApiKey) { $headers['x-api-key'] = "$($EndpointConfig.ApiKey)" }
     }
+    elseif ($EndpointConfig.ApiKey) {
+        $headers['Authorization'] = "Bearer $($EndpointConfig.ApiKey)"
+    }
+
     $bodyJson = $body | ConvertTo-Json -Depth 10 -Compress
     $timeoutSec = [int][math]::Ceiling($Llm1Config.TimeoutMs / 1000.0)
     return @{
-        Uri        = "$($EndpointConfig.BaseUri)/v1/chat/completions"
+        Uri        = $requestUri
         BodyJson   = $bodyJson
         TimeoutSec = $timeoutSec
         ApiKey     = "$($EndpointConfig.ApiKey)"
+        Headers    = $headers
+        ApiStyle   = $apiStyle
     }
 }
 
@@ -600,13 +658,26 @@ function Start-LlmHttpCall {
     #>
     param([hashtable]$Payload)
     $workerScript = @'
-param([string]$Uri, [string]$BodyJson, [int]$TimeoutSec, [string]$ApiKey)
+param([string]$Uri, [string]$BodyJson, [int]$TimeoutSec, [string]$ApiKey, [hashtable]$Headers)
 try {
     $irmParams = @{ Uri = $Uri; Method = 'Post'; Body = $BodyJson; ContentType = 'application/json'; TimeoutSec = $TimeoutSec; ErrorAction = 'Stop' }
-    if ($ApiKey) { $irmParams['Headers'] = @{ Authorization = "Bearer $ApiKey" } }
+    if ($Headers -and $Headers.Count -gt 0) { $irmParams['Headers'] = $Headers }
+    elseif ($ApiKey) { $irmParams['Headers'] = @{ Authorization = "Bearer $ApiKey" } }
     $response = Invoke-RestMethod @irmParams
     $raw = ''
     if ($response.choices -and $response.choices[0].message) { $raw = [string]$response.choices[0].message.content }
+    elseif ($null -ne $response.content) {
+        # Anthropic Messages: content is a list of typed blocks; only text
+        # blocks carry .text (thinking blocks are not part of the answer).
+        if ($response.content -is [string]) { $raw = [string]$response.content }
+        else {
+            $parts = @()
+            foreach ($blk in @($response.content)) {
+                if ($null -ne $blk.PSObject.Properties['text']) { $parts += [string]$blk.text }
+            }
+            $raw = ($parts -join "`n")
+        }
+    }
     return @{ raw = $raw; error = $null } | ConvertTo-Json -Compress
 }
 catch {
@@ -617,7 +688,33 @@ catch {
     $null = $ps.AddScript($workerScript)
     $null = $ps.AddArgument($Payload.Uri); $null = $ps.AddArgument($Payload.BodyJson)
     $null = $ps.AddArgument($Payload.TimeoutSec); $null = $ps.AddArgument($Payload.ApiKey)
+    $null = $ps.AddArgument($Payload.Headers)
     return @{ Ps = $ps; Handle = $ps.BeginInvoke(); Sw = [System.Diagnostics.Stopwatch]::StartNew() }
+}
+
+function Get-LlmResponseText {
+    <#
+    .SYNOPSIS
+        Extracts the model's raw answer from an HTTP response (2026-11-15).
+        Handles both envelopes: OpenAI chat-completions
+        (choices[0].message.content) and Anthropic Messages (content[] typed
+        blocks - text blocks are concatenated, thinking blocks dropped).
+        Returns $null when the response carries neither shape.
+    #>
+    param($Response)
+    if ($null -eq $Response) { return $null }
+    if ($Response.choices -and $Response.choices[0].message) {
+        return [string]$Response.choices[0].message.content
+    }
+    if ($Response.PSObject.Properties['content'] -and $null -ne $Response.content) {
+        if ($Response.content -is [string]) { return [string]$Response.content }
+        $parts = @()
+        foreach ($blk in @($Response.content)) {
+            if ($blk.PSObject.Properties['text']) { $parts += [string]$blk.text }
+        }
+        return ($parts -join "`n")
+    }
+    return $null
 }
 
 function Complete-LlmHttpCall {
@@ -627,11 +724,18 @@ function Complete-LlmHttpCall {
         the main thread adds no timeout of its own; EndInvoke order LLM1 then
         LLM2 makes the total wait max(t1,t2), bounded by LLM1's budget, D11),
         parses the worker's JSON envelope, disposes the runspace.
-        Returns @{ Raw; Error }.
+        F3 (2026-11-14): -WaitBudgetMs > 0 bounds the MAIN-THREAD wait with
+        AsyncWaitHandle.WaitOne; on expiry the runspace is abandoned (disposed,
+        EndInvoke skipped) and the Error reports the deadline - the verdict
+        becomes 'down' and the caller's answer-deadline check turns it into
+        the fail-closed ask. Returns @{ Raw; Error }.
     #>
-    param([hashtable]$Call)
+    param([hashtable]$Call, [long]$WaitBudgetMs = 0)
     $raw = ''; $err = $null
     try {
+        if ($WaitBudgetMs -gt 0 -and -not $Call.Handle.AsyncWaitHandle.WaitOne([int]$WaitBudgetMs)) {
+            return @{ Raw = ''; Error = "answer deadline (${WaitBudgetMs} ms) exceeded before the LLM responded" }
+        }
         $out = @($Call.Ps.EndInvoke($Call.Handle))
         if ($out.Count -gt 0) {
             try { $env2 = $out[0] | ConvertFrom-Json } catch { $env2 = $null }
@@ -882,7 +986,8 @@ function Get-LlmPairVerdicts {
         [Parameter(Mandatory = $true)][PSCustomObject]$Llm1,
         [Parameter(Mandatory = $true)][PSCustomObject]$Llm2,
         [Parameter(Mandatory = $true)][string]$Command,
-        [string[]]$SubCommands = @()
+        [string[]]$SubCommands = @(),
+        [long]$WaitBudgetMs = 0
     )
     $subCount = @($SubCommands).Count
     $mock1 = $env:PRETOOLHOOK_LLMREVIEW_MOCK
@@ -900,12 +1005,20 @@ function Get-LlmPairVerdicts {
 
     if ($mock1) { $verdict1 = New-MockVerdict -Token $mock1 -SubCount $subCount -VarName 'PRETOOLHOOK_LLMREVIEW_MOCK' }
     else {
-        $r1 = Complete-LlmHttpCall -Call $c1; $c1.Sw.Stop()
+        $r1 = Complete-LlmHttpCall -Call $c1 -WaitBudgetMs $WaitBudgetMs; $c1.Sw.Stop()
         $verdict1 = Get-LlmRunspaceVerdict -R $r1 -Sw $c1.Sw -SubCount $subCount
     }
     if ($mock2) { $verdict2 = New-MockVerdict -Token $mock2 -SubCount $subCount -VarName 'PRETOOLHOOK_LLMREVIEW_MOCK2' }
     else {
-        $r2 = Complete-LlmHttpCall -Call $c2; $c2.Sw.Stop()
+        # F3: the second wait gets only the REMAINING budget (both calls ran in
+        # parallel, so the pair's wall clock is bounded by WaitBudgetMs total).
+        $budget2 = 0
+        if ($WaitBudgetMs -gt 0) {
+            $spent = if ($c1) { $c1.Sw.ElapsedMilliseconds } else { 0 }
+            $budget2 = $WaitBudgetMs - $spent
+            if ($budget2 -lt 1) { $budget2 = 1 }
+        }
+        $r2 = Complete-LlmHttpCall -Call $c2 -WaitBudgetMs $budget2; $c2.Sw.Stop()
         $verdict2 = Get-LlmRunspaceVerdict -R $r2 -Sw $c2.Sw -SubCount $subCount
     }
     return [PSCustomObject]@{ Verdict1 = $verdict1; Verdict2 = $verdict2 }
@@ -916,7 +1029,8 @@ function Get-LlmReviewVerdict {
     .SYNOPSIS
         Returns the LLM verdict for a command. Checks the
         PRETOOLHOOK_LLMREVIEW_MOCK short-circuit FIRST (test-only), then makes
-        the OpenAI-compatible chat-completions call. When
+        the LLM call (OpenAI-compatible chat-completions, or the Anthropic
+        Messages API when the BaseUri points at an /anthropic route). When
         $LlmConfig.AttributedVerdicts is on, the V2 prompt is used and the
         numbered -SubCommands are appended as <sub_commands>; the parser
         returns Indices with the verdict. Result fields: Verdict, Raw,
@@ -925,7 +1039,8 @@ function Get-LlmReviewVerdict {
     param(
         [Parameter(Mandatory = $true)][string]$Command,
         [Parameter(Mandatory = $true)][PSCustomObject]$LlmConfig,
-        [string[]]$SubCommands = @()
+        [string[]]$SubCommands = @(),
+        [long]$DeadlineMs = 0
     )
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $result = [PSCustomObject]@{ Verdict = 'down'; Raw = ''; LatencyMs = 0; Recovered = $false; Error = $null; Indices = $null; Mocked = $false }
@@ -960,6 +1075,29 @@ function Get-LlmReviewVerdict {
     # New-LlmRequestBody (two-parameter form; here LLM1 supplies BOTH
     # prompt/sampling and transport - byte-identical payload to before).
     $payload = New-LlmRequestBody -Command $Command -Llm1Config $LlmConfig -EndpointConfig $LlmConfig -SubCommands $SubCommands
+
+    # F3 (2026-11-14): with an answer-deadline budget active, run the SAME
+    # HTTP call through the pair's runspace-abandon mechanism so the main
+    # thread never waits past the deadline (Complete-LlmHttpCall bounds the
+    # wait and abandons the runspace on expiry). Without a deadline the
+    # synchronous IRM path below stays byte-identical.
+    if ($DeadlineMs -gt 0) {
+        $call = Start-LlmHttpCall -Payload $payload
+        $r = Complete-LlmHttpCall -Call $call -WaitBudgetMs $DeadlineMs
+        $sw.Stop(); $result.LatencyMs = $sw.ElapsedMilliseconds
+        if ($r.Error) {
+            $result.Verdict = 'down'
+            $result.Error   = $r.Error
+            return $result
+        }
+        $result.Raw = "$($r.Raw)"
+        $parsed = ConvertTo-LlmVerdict -RawContent $result.Raw -SubCommandCount $subCount
+        $result.Verdict   = $parsed.Verdict
+        $result.Recovered = $parsed.Recovered
+        $result.Indices   = $parsed.Indices
+        return $result
+    }
+
     try {
         $irmParams = @{
             Uri         = $payload.Uri
@@ -969,13 +1107,11 @@ function Get-LlmReviewVerdict {
             TimeoutSec  = $payload.TimeoutSec
             ErrorAction = 'Stop'
         }
-        if ($payload.ApiKey) { $irmParams['Headers'] = @{ Authorization = "Bearer $($payload.ApiKey)" } }
+        if ($payload.Headers -and $payload.Headers.Count -gt 0) { $irmParams['Headers'] = $payload.Headers }
+        elseif ($payload.ApiKey) { $irmParams['Headers'] = @{ Authorization = "Bearer $($payload.ApiKey)" } }
         $response = Invoke-RestMethod @irmParams
 
-        $raw = $null
-        if ($response.choices -and $response.choices[0].message) {
-            $raw = [string]$response.choices[0].message.content
-        }
+        $raw = Get-LlmResponseText -Response $response
         $result.Raw = "$raw"
         $parsed = ConvertTo-LlmVerdict -RawContent $raw -SubCommandCount $subCount
         $result.Verdict   = $parsed.Verdict
@@ -1069,7 +1205,8 @@ function Invoke-LlmReview {
     #>
     param(
         [Parameter(Mandatory = $true)][PSCustomObject]$ClassifyResult,
-        [Parameter(Mandatory = $true)][PSCustomObject]$Config
+        [Parameter(Mandatory = $true)][PSCustomObject]$Config,
+        [long]$DeadlineMs = 0
     )
     $llm = $Config._compiled.llmSecondOpinion
     if (-not $llm) { return [PSCustomObject]@{ Result = $ClassifyResult; Log = $null } }
@@ -1139,6 +1276,13 @@ function Invoke-LlmReview {
         }
         if ($allTrustedEditable) {
             $log.effect = 'llm-skipped-trusted-editable'
+            # 2026-10-20: stamp the tiers + the local decision even though nothing
+            # is sent. Without them the records/human log showed a blank local
+            # decision on the skip path, which reads like a failed LLM round-trip.
+            # $log.sent stays EMPTY - nothing was sent to the LLM.
+            $log.tiers          = @($scope.SubCommands | ForEach-Object { "$($_.Tier)" })
+            $log.local_decision = $ClassifyResult.Decision
+            $log.local_reason   = "$($ClassifyResult.Reason)"
             # D14: the pair is skipped too (LLM2 fires iff LLM1 fires) and the
             # skip is SELF-DOCUMENTED in records - NOT encoded by llm2 absence.
             if ($pairArmed) {
@@ -1178,13 +1322,16 @@ function Invoke-LlmReview {
     # LLM1 path, byte-identical. Armed: parallel PAIR - identical prompt +
     # sampling for both endpoints (D2), transport per endpoint, LLM2's
     # timeout clamped (D11).
+    # F3 (2026-11-14): -DeadlineMs > 0 bounds the wait to the remaining
+    # answer-deadline budget (pair: runspace-abandon via Complete-LlmHttpCall;
+    # sync: IRM TimeoutSec clamp inside Get-LlmReviewVerdict). 0 = unchanged.
     # ----------------------------------------------------------------
     if (-not $pairArmed) {
-        $verdict = Get-LlmReviewVerdict -Command $ClassifyResult.Command -LlmConfig $llm -SubCommands $subTexts
+        $verdict = Get-LlmReviewVerdict -Command $ClassifyResult.Command -LlmConfig $llm -SubCommands $subTexts -DeadlineMs $DeadlineMs
         $verdict2 = $null
     }
     else {
-        $pair = Get-LlmPairVerdicts -Llm1 $llm -Llm2 $llm2 -Command $ClassifyResult.Command -SubCommands $subTexts
+        $pair = Get-LlmPairVerdicts -Llm1 $llm -Llm2 $llm2 -Command $ClassifyResult.Command -SubCommands $subTexts -WaitBudgetMs $DeadlineMs
         $verdict = $pair.Verdict1
         $verdict2 = $pair.Verdict2
     }
@@ -1327,6 +1474,10 @@ function Invoke-LlmReview {
                 $vetoIdx = @()
                 $suppIdx = @()
                 $pgDenied = @()
+                # Indices suppressed by the NEW normal_override_llm arms (2026-10-16,
+                # A6c): marked '(override)' in the reason's suppressed list so
+                # records.jsonl miners can tell them from legacy suppressions.
+                $ovIdx = @()
                 # strict_gate_override_llm (2026-09-16, default false): when true, a
                 # local strictness_gated decision UNCONDITIONALLY overpowers an online
                 # LLM veto (trusted_program-style; path guard bypassed). When false/
@@ -1334,7 +1485,25 @@ function Invoke-LlmReview {
                 $gateOverride = ($Config._compiled.llmSecondOpinion -and
                     $Config._compiled.llmSecondOpinion.StrictGateOverrideLlm)
                 foreach ($ix in $verdict.Indices) {
-                    if ($ix -eq 0) { $vetoIdx += 0; continue }   # unlisted danger: never suppressible (P3)
+                    if ($ix -eq 0) {
+                        # D3 (2026-10-16): under normal_override_llm, an index-0 flag is
+                        # ATTRIBUTED to a locally-validated editable redirect when one
+                        # exists. Conditions: local decision allow (merge precondition
+                        # for suppressions anyway), >=1 redirection-target SubResult
+                        # carries Tier editable_path, and the full command has no
+                        # system-path literal. No redirects => P3 stands (ask).
+                        $attr = $false
+                        if ($localDecision -eq 'allow' -and $ClassifyResult.OverrideLlmActive) {
+                            $redirOk = @($ClassifyResult.SubResults | Where-Object {
+                                $_.MatchedPattern -eq 'redirection-target' -and "$($_.Tier)" -eq 'editable_path' })
+                            if ($redirOk.Count -gt 0 -and
+                                -not (Test-CommandTargetsSystemPaths -Command $ClassifyResult.Command -Config $Config)) {
+                                $attr = $true
+                            }
+                        }
+                        if ($attr) { $suppIdx += 0; $ovIdx += 0 } else { $vetoIdx += 0 }
+                        continue   # unlisted danger: never suppressible (P3) unless attributed above
+                    }
                     $sub = $scope.SubCommands[$ix - 1]
                     $isGated = ($sub -and $sub.Tier -eq 'strictness_gated')
                     # Option B: a trusted_program sub-command is UNCONDITIONALLY
@@ -1362,6 +1531,19 @@ function Invoke-LlmReview {
                         # the sub-command text canonicalizes to a system path, DENY the
                         # suppression (veto stands) and record why.
                         $suppIdx += $ix
+                    }
+                    elseif ($isGated -and $sub.PSObject.Properties['OverrideLlm'] -and $sub.OverrideLlm -and
+                            -not (Test-CommandTargetsSystemPaths -Command $sub.Command -Config $Config)) {
+                        # D1 (2026-10-16): strictness mode normal_override_llm — local gated
+                        # classification overpowers the LLM veto; ONLY a literal system-path
+                        # target keeps the veto (INV-3 family, mirrors the editable tiers).
+                        $suppIdx += $ix
+                        $ovIdx += $ix
+                    }
+                    elseif ($isGated -and $sub.PSObject.Properties['OverrideLlm'] -and $sub.OverrideLlm) {
+                        # override mode active but system path present: veto stands, record WHY
+                        $vetoIdx += $ix
+                        $pgDenied += $ix
                     }
                     elseif ($isGated -and $gateOverride) {
                         # Switch on: local gated decision overpowers the LLM, exactly
@@ -1402,9 +1584,18 @@ function Invoke-LlmReview {
                     if ($suppIdx.Count -gt 0) {
                         $suppTexts = @()
                         foreach ($sx in $suppIdx) {
-                            $st = "$($scope.SubCommands[$sx - 1].Command)"
-                            if ($st.Length -gt 60) { $st = $st.Substring(0, 60) }
-                            $suppTexts += "'$st' [$sx]"
+                            # Index 0 is suppressible only via the D3 attribution
+                            # (2026-10-16); SubCommands[-1] would be $null, so label it.
+                            if ($sx -eq 0) {
+                                $st = '(unlisted part of the block)'
+                            }
+                            else {
+                                $st = "$($scope.SubCommands[$sx - 1].Command)"
+                                if ($st.Length -gt 60) { $st = $st.Substring(0, 60) }
+                            }
+                            # (override) marker: suppressed by a normal_override_llm arm.
+                            $ovMark = if ($ovIdx -contains $sx) { ' (override)' } else { '' }
+                            $suppTexts += "'$st' [$sx]$ovMark"
                         }
                         $reason += " | suppressed as policy: " + ($suppTexts -join ', ')
                     }

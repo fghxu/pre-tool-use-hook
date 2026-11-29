@@ -269,6 +269,84 @@ function Test-ConfigSchema {
         }
     }
 
+    # Validate optional "workspace_roots" block (VS Code multi-root workspace
+    # folders treated like the CWD). OPTIONAL: absent = feature off. When present
+    # it is validated even with enabled=false so bad values surface at load time.
+    $hasWorkRoots = Get-Member -InputObject $Config -Name 'workspace_roots' -MemberType NoteProperty -ErrorAction SilentlyContinue
+    if ($hasWorkRoots) {
+        $wr = $Config.workspace_roots
+        if ($wr -isnot [PSCustomObject] -and $wr -isnot [hashtable]) {
+            throw "Configuration validation failed: 'workspace_roots' must be an object"
+        }
+        if ((Get-Member -InputObject $wr -Name 'enabled' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+            $wr.enabled -isnot [bool]) {
+            throw "Configuration validation failed: 'workspace_roots.enabled' must be a boolean"
+        }
+        if (Get-Member -InputObject $wr -Name 'discover' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+            if ($wr.discover -isnot [array]) {
+                throw "Configuration validation failed: 'workspace_roots.discover' must be an array"
+            }
+            foreach ($src in $wr.discover) {
+                if ($src -isnot [string] -or $src -notmatch '^(?i)vscode$') {
+                    throw "Configuration validation failed: 'workspace_roots.discover' contains an unsupported source '$src' (supported: vscode)"
+                }
+            }
+        }
+        if (Get-Member -InputObject $wr -Name 'paths' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+            if ($wr.paths -isnot [array]) {
+                throw "Configuration validation failed: 'workspace_roots.paths' must be an array"
+            }
+            foreach ($p in $wr.paths) {
+                if ($p -isnot [string] -or [string]::IsNullOrWhiteSpace($p)) {
+                    throw "Configuration validation failed: 'workspace_roots.paths' entries must be non-empty strings"
+                }
+            }
+        }
+    }
+
+    # Validate optional "answer_deadline_ms" block (F3, quad-contract migration
+    # 2026-11-14): hook-enforced per-harness answer deadlines, kept BELOW the
+    # harness's own kill timer so a verdict is never discarded. OPTIONAL:
+    # absent = no hook-side deadline (harness timer governs). When present it
+    # is validated even if every value is generous. Fail-closed rules:
+    #   - the block must be an object of harness -> integer ms
+    #   - keys must be known harness names (a typo would silently disable the
+    #     deadline, which is fail-open -> rejected)
+    #   - values must be integers >= 1 (a string/bool/float is a config error)
+    #   - Copilot/Local entries must be < 30000 (both bare registrations die at
+    #     the 30 s default kill timer; a >= 30000 deadline can never answer in
+    #     time -> rejected)
+    # Compiled to $Config._answerDeadlines (PSCustomObject harness -> int ms).
+    if (Get-Member -InputObject $Config -Name 'answer_deadline_ms' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        $ad = $Config.answer_deadline_ms
+        if ($ad -isnot [PSCustomObject] -and $ad -isnot [hashtable]) {
+            throw "Configuration validation failed: 'answer_deadline_ms' must be an object of harness -> integer ms"
+        }
+        $knownHarnesses = @('Copilot', 'Local', 'ClaudeCode', 'Codex', 'DSH')
+        $deadlinePairs = @{}
+        foreach ($prop in $ad.PSObject.Properties) {
+            if ($prop.Name -notin $knownHarnesses) {
+                throw "Configuration validation failed: 'answer_deadline_ms' has unknown harness key '$($prop.Name)' (supported: $($knownHarnesses -join ', '))"
+            }
+            $v = $prop.Value
+            if ($v -is [bool] -or ($v -isnot [int] -and $v -isnot [long])) {
+                throw "Configuration validation failed: 'answer_deadline_ms.$($prop.Name)' must be an integer number of milliseconds, got '$v'"
+            }
+            if ($v -lt 1) {
+                throw "Configuration validation failed: 'answer_deadline_ms.$($prop.Name)' must be >= 1 ms, got $v"
+            }
+            if (($prop.Name -eq 'Copilot' -or $prop.Name -eq 'Local') -and $v -ge 30000) {
+                throw "Configuration validation failed: 'answer_deadline_ms.$($prop.Name)' must be < 30000 ms (the bare-registration kill timer) so the verdict is never discarded, got $v"
+            }
+            $deadlinePairs[$prop.Name] = [long]$v
+        }
+        $adCompiled = [PSCustomObject]@{}
+        foreach ($k in $deadlinePairs.Keys) {
+            $adCompiled | Add-Member -MemberType NoteProperty -Name $k -Value $deadlinePairs[$k]
+        }
+        $Config | Add-Member -MemberType NoteProperty -Name '_answerDeadlines' -Value $adCompiled -Force
+    }
+
     # Normalize ignore_tool_name (handle typo "ingore_tool_name")
     $hasIgnore = Get-Member -InputObject $Config -Name 'ignore_tool_name' -MemberType NoteProperty
     $hasIgnoreTypo = Get-Member -InputObject $Config -Name 'ingore_tool_name' -MemberType NoteProperty
@@ -362,8 +440,8 @@ function Test-ConfigSchema {
         $Config | Add-Member -MemberType NoteProperty -Name 'global_modifying_strictness' -Value 'normal' -Force
     }
     else {
-        if ($Config.global_modifying_strictness -notin @('normal', 'strict', 'loose')) {
-            throw "Configuration validation failed: 'global_modifying_strictness' must be 'normal', 'strict', or 'loose', got '$($Config.global_modifying_strictness)'"
+        if ($Config.global_modifying_strictness -notin @('normal', 'strict', 'loose', 'normal_override_llm')) {
+            throw "Configuration validation failed: 'global_modifying_strictness' must be 'normal', 'strict', 'loose', or 'normal_override_llm', got '$($Config.global_modifying_strictness)'"
         }
     }
 
@@ -397,6 +475,12 @@ function Test-ConfigSchema {
     if (-not $script:_cwdUnified.EndsWith($script:_cwdSep)) { $script:_cwdUnified += $script:_cwdSep }
     $Config | Add-Member -MemberType NoteProperty -Name '_cwd' -Value $script:_cwdUnified -Force
     $Config | Add-Member -MemberType NoteProperty -Name '_cwdNorm' -Value $script:_cwdUnified.ToLowerInvariant() -Force
+
+    # Extra workspace folders (VS Code multi-root) that must be treated exactly
+    # like the CWD. Always present and empty here: the hook fills them in at
+    # runtime via Add-WorkspaceRoots, so config loading never invents roots.
+    $Config | Add-Member -MemberType NoteProperty -Name '_workspaceRoots' -Value @() -Force
+    $Config | Add-Member -MemberType NoteProperty -Name '_workspaceRootsNorm' -Value @() -Force
 
     # Default system_paths if missing, compile into _systemPathRegex
     if (-not (Get-Member -InputObject $Config -Name 'system_paths' -MemberType NoteProperty)) {
@@ -600,8 +684,8 @@ function Test-ConfigSchema {
         # Validate optional per-domain modifying_strictness (guard: only consulted
         # when the global modifying_strictness is 'normal' — see Get-EffectiveStrictness)
         if (Get-Member -InputObject $domain -Name 'modifying_strictness' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
-            if ($domain.modifying_strictness -notin @('strict', 'normal', 'loose')) {
-                throw "Configuration validation failed: domain '$domainKey' modifying_strictness must be 'strict', 'normal', or 'loose', got '$($domain.modifying_strictness)'"
+            if ($domain.modifying_strictness -notin @('strict', 'normal', 'loose', 'normal_override_llm')) {
+                throw "Configuration validation failed: domain '$domainKey' modifying_strictness must be 'strict', 'normal', 'loose', or 'normal_override_llm', got '$($domain.modifying_strictness)'"
             }
         }
 
@@ -636,8 +720,8 @@ function Test-ConfigSchema {
                 # Entry-level modifying_strictness (optional): per-entry strictness
                 # mode, consulted only when the global is 'normal' (see Get-EffectiveStrictness).
                 if (Get-Member -InputObject $pEntry -Name 'modifying_strictness' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
-                    if ($pEntry.modifying_strictness -notin @('strict','normal','loose')) {
-                        throw "Configuration validation failed: parameter_commands entry '$cmdName' (domain '$domainKey') modifying_strictness must be 'strict', 'normal', or 'loose', got '$($pEntry.modifying_strictness)'"
+                    if ($pEntry.modifying_strictness -notin @('strict','normal','loose','normal_override_llm')) {
+                        throw "Configuration validation failed: parameter_commands entry '$cmdName' (domain '$domainKey') modifying_strictness must be 'strict', 'normal', 'loose', or 'normal_override_llm', got '$($pEntry.modifying_strictness)'"
                     }
                 }
                 # Entry-level global_value_flags (optional): dash-tokens that consume

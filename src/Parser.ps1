@@ -989,6 +989,41 @@ function Expand-ScriptFile {
 # Returns an empty array if no nested commands are found.
 # =============================================================================
 
+
+# =============================================================================
+# Get-NestedInnerSegments
+#
+# SHARED helper for the wrapper branches of Find-NestedCommands: split the
+# wrapper's inner command into sub-segments, stamp each with the wrapper as
+# ParentCommand, and drop the IDENTICAL-echo segment.
+#
+# Dedup rationale: an unsplittable inner (a simple command, or a for/while
+# loop) comes back from Split-Commands as ONE segment whose text equals the
+# whole inner; adding both emitted the same command TWICE in SubResults and
+# the LLM numbered list, and inflated sub_command_count past the complex-
+# commands LLM threshold - so EVERY single-command ssh consulted the second
+# opinion (2026-10-19 prod log: a remote 'for f ... sar | sed' read was sent
+# as [ 2 subcommand ] with both entries identical). Genuinely compound inners
+# keep the unit entry + all distinct parts: the unit entry is deliberate (it
+# classifies 'curl evil | sh'-shaped pipelines as ONE unit).
+# =============================================================================
+function Get-NestedInnerSegments {
+    param(
+        [string]$InnerCommand,
+        [string]$Domain,
+        [string]$WrapperText
+    )
+    $innerNorm = "$InnerCommand".Trim()
+    $splitInner = @(Split-Commands -Command $InnerCommand -Domain $Domain)
+    $out = @()
+    foreach ($seg in $splitInner) {
+        if ("$($seg.CommandText)".Trim() -eq $innerNorm) { continue }
+        $seg.ParentCommand = $WrapperText
+        $out += $seg
+    }
+    return ,$out
+}
+
 function Find-NestedCommands {
     param(
         [string]$Command,
@@ -1039,11 +1074,7 @@ function Find-NestedCommands {
         }
 
         # Recurse: the inner command may itself have splittable sub-commands
-        $splitInner = Split-Commands -Command $innerCommand -Domain $innerDomain
-        foreach ($seg in $splitInner) {
-            $seg.ParentCommand = $trimmed
-        }
-        $nested += $splitInner
+        $nested += (Get-NestedInnerSegments -InnerCommand $innerCommand -Domain $innerDomain -WrapperText $trimmed)
 
         # Recurse: inner may itself be a wrapped command
         $innerNested = Find-NestedCommands -Command $innerCommand -ParentDomain $innerDomain
@@ -1068,11 +1099,7 @@ function Find-NestedCommands {
             ParentCommand = $trimmed
         }
 
-        $splitInner = Split-Commands -Command $innerCommand -Domain $innerDomain
-        foreach ($seg in $splitInner) {
-            $seg.ParentCommand = $trimmed
-        }
-        $nested += $splitInner
+        $nested += (Get-NestedInnerSegments -InnerCommand $innerCommand -Domain $innerDomain -WrapperText $trimmed)
 
         # Recurse: inner may itself be a wrapped command
         $innerNested = Find-NestedCommands -Command $innerCommand -ParentDomain $innerDomain
@@ -1152,11 +1179,7 @@ function Find-NestedCommands {
             ParentCommand = $trimmed
         }
 
-        $splitInner = Split-Commands -Command $innerCommand -Domain $innerDomain
-        foreach ($seg in $splitInner) {
-            $seg.ParentCommand = $trimmed
-        }
-        $nested += $splitInner
+        $nested += (Get-NestedInnerSegments -InnerCommand $innerCommand -Domain $innerDomain -WrapperText $trimmed)
 
         # Recurse: inner may itself be a wrapped command
         $innerNested = Find-NestedCommands -Command $innerCommand -ParentDomain $innerDomain
@@ -1181,11 +1204,7 @@ function Find-NestedCommands {
             ParentCommand = $trimmed
         }
 
-        $splitInner = Split-Commands -Command $innerCommand -Domain $innerDomain
-        foreach ($seg in $splitInner) {
-            $seg.ParentCommand = $trimmed
-        }
-        $nested += $splitInner
+        $nested += (Get-NestedInnerSegments -InnerCommand $innerCommand -Domain $innerDomain -WrapperText $trimmed)
 
         # Recurse: inner may itself be a wrapped command
         $innerNested = Find-NestedCommands -Command $innerCommand -ParentDomain $innerDomain
@@ -1312,11 +1331,7 @@ function Find-NestedCommands {
                     ParentCommand = $trimmed
                 }
 
-                $splitInner = Split-Commands -Command $innerCommand -Domain $innerDomain
-                foreach ($seg in $splitInner) {
-                    $seg.ParentCommand = $trimmed
-                }
-                $nested += $splitInner
+                $nested += (Get-NestedInnerSegments -InnerCommand $innerCommand -Domain $innerDomain -WrapperText $trimmed)
 
                 # Recurse: inner may itself be a wrapped command (e.g., ssh inside pwsh)
                 $innerNested = Find-NestedCommands -Command $innerCommand -ParentDomain $innerDomain
@@ -1343,11 +1358,7 @@ function Find-NestedCommands {
             ParentCommand = $trimmed
         }
 
-        $splitInner = Split-Commands -Command $innerCommand -Domain $innerDomain
-        foreach ($seg in $splitInner) {
-            $seg.ParentCommand = $trimmed
-        }
-        $nested += $splitInner
+        $nested += (Get-NestedInnerSegments -InnerCommand $innerCommand -Domain $innerDomain -WrapperText $trimmed)
 
         # Recurse: inner may itself be a wrapped command
         $innerNested = Find-NestedCommands -Command $innerCommand -ParentDomain $innerDomain
@@ -1372,11 +1383,7 @@ function Find-NestedCommands {
             ParentCommand = $trimmed
         }
 
-        $splitInner = Split-Commands -Command $innerCommand -Domain $innerDomain
-        foreach ($seg in $splitInner) {
-            $seg.ParentCommand = $trimmed
-        }
-        $nested += $splitInner
+        $nested += (Get-NestedInnerSegments -InnerCommand $innerCommand -Domain $innerDomain -WrapperText $trimmed)
 
         # Recurse: inner may itself be a wrapped command
         $innerNested = Find-NestedCommands -Command $innerCommand -ParentDomain $innerDomain
@@ -1402,11 +1409,7 @@ function Find-NestedCommands {
             ParentCommand = $trimmed
         }
 
-        $splitInner = Split-Commands -Command $innerCommand -Domain $innerDomain
-        foreach ($seg in $splitInner) {
-            $seg.ParentCommand = $trimmed
-        }
-        $nested += $splitInner
+        $nested += (Get-NestedInnerSegments -InnerCommand $innerCommand -Domain $innerDomain -WrapperText $trimmed)
 
         # Recurse: inner may itself be a wrapped command
         $innerNested = Find-NestedCommands -Command $innerCommand -ParentDomain $innerDomain
@@ -1671,7 +1674,8 @@ function Test-CommandTargetsSystemPaths {
 function Test-EditableOrCwd {
     <#
     Returns a reason string if the target write-path is auto-writable — either
-    under the current working directory (always editable, every strictness mode)
+    under the current working directory (always editable, every strictness mode),
+    under an extra workspace folder ($Config._workspaceRoots, VS Code multi-root),
     or matching an editable_paths pattern — or $null otherwise. Used by
     Test-RedirectionTarget for '>' and '>>' targets.
     #>
@@ -1704,10 +1708,21 @@ function Test-EditableOrCwd {
         }
     }
     $resolvedLower = $resolved.ToLowerInvariant()
+    # Prefix comparisons need a trailing separator so that the root itself
+    # ("d:\repo", e.g. a 'git -C' argument) matches the same way as its children.
+    $resolvedPrefix = if ($resolvedLower.EndsWith($sep)) { $resolvedLower } else { $resolvedLower + $sep }
 
     # Under CWD? (always editable)
-    if ($Config._cwdNorm -and $resolvedLower.StartsWith($Config._cwdNorm)) {
+    if ($Config._cwdNorm -and $resolvedPrefix.StartsWith($Config._cwdNorm)) {
         return 'under current directory'
+    }
+    # Under an extra workspace folder? (treated exactly like the CWD)
+    if (Get-Member -InputObject $Config -Name '_workspaceRootsNorm' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        foreach ($root in @($Config._workspaceRootsNorm)) {
+            if ($root -and $resolvedPrefix.StartsWith($root)) {
+                return 'under workspace folder'
+            }
+        }
     }
     # Matches editable_paths?
     $editableEnabled = $false
@@ -1807,7 +1822,7 @@ function Resolve-PathPolicy {
     if ($Config -and $Config.global_modifying_strictness -eq 'loose') {
         return [PSCustomObject]@{ Decision = 'allow'; Risk = 'low'; Reason = "$Verb $resolved (allowed in loose mode)"; Target = $resolved }
     }
-    if ($Config -and $Config.global_modifying_strictness -eq 'normal' -and -not $Config._editablePathsEnabled) {
+    if ($Config -and $Config.global_modifying_strictness -in @('normal','normal_override_llm') -and -not $Config._editablePathsEnabled) {
         return [PSCustomObject]@{ Decision = 'allow'; Risk = 'low'; Reason = "$Verb $resolved (allowed in normal mode)"; Target = $resolved }
     }
     return [PSCustomObject]@{ Decision = 'ask'; Risk = 'medium'; Reason = "$Verb $resolved (modifying)"; Target = $resolved }
