@@ -2,7 +2,40 @@
 Maintenance mode: the PreToolUse safety hook (local classifier + llm_second_opinion cross-check) is feature-complete. Current work = fixing production mis-classifications and extending config coverage for new tools.
 
 ## Current Step
-Maintenance mode steady-state. Latest feature **llm_third_opinion** (2026-09-30) is implemented and GREEN — see the section below. No open work. Open rulings for the user: gap **G-1** (`pwsh -f x.ps1` bypasses -File inspection under BOTH configs — fix = extend the production regex, which also tightens OFF behavior) and gap **G-2**'s OFF leg (non-cmdlet-headed `-Command` bodies hide their contents when drilldown is OFF).
+**normal_override_llm** strictness mode — IMPLEMENTED + GREEN + committed (spec 2026-10-16, code 2026-10-17,
+T33 + registration + commit 2026-11-29).
+Spec: `docs/Updates/Update-2026-10-16-strictness-normal-override-llm-spec.md` (interview record, D1–D12).
+Design: `docs/Updates/Update-2026-10-16-strictness-normal-override-llm-design.md` (HLD/LLD, anchors A1–A7).
+GREEN: 6/6 preflights, 60/60 decision checks (32 cases), 6/6 T33, full regression **1559/1559 zero flips**
+(1487 baseline + 72 new). Maintenance items below remain: open rulings G-1 (pwsh -f bypass) and G-2 OFF leg.
+
+## normal_override_llm strictness mode (2026-10-16, DONE, all green 1559/1559, +72 new)
+- Feature: 4th enum value on `global_modifying_strictness` / per-domain / `parameter_commands` entry
+  `modifying_strictness` (NOT `tool_name_modifying_strictness`). Normal-family semantics everywhere
+  (AWS flag-strip + path-policy fallback normalized, D11) + two new LLM-merge suppression arms:
+  (D1) gated tier overrides an LLM veto unless a literal system-path target (INV-3 style);
+  (D3) index-0 flags attributed to validated editable redirects (local allow + ≥1 redirection-target
+  SubResult Tier editable_path + no system-path literal). trusted/editable arms, LLM-down, read_only-flag
+  audit channel, unregistered tiers, check_blindspot, tool gate: all unchanged. Guard (D4): per-domain wins,
+  absent domain key INHERITS the normal-family global (fallback changed from hardcoded 'normal').
+- Grilling decisions: Q1(c) Q2(i) Q3(a1) Q4(g2 normal-family) Q5(e1 uniform) Q6(d1 keep down→ask) Q7(r2 rollout).
+- Implementation (anchors A1–A7): A1 ConfigLoader 4-value validators at all 3 enum sites (tool_name stays
+  3-value, D5); A2 Get-EffectiveStrictness normal-family guard (strict/loose force; entry→domain→inherit
+  the normal-family global); A3 AWS flag-strip + Parser path-policy fallback treat the value as normal;
+  A4 `OverrideLlm` stamp on gated allows (both gated sites; property flows to SubResults by reference —
+  no copy list, see test/config/llm-review/README.md); A5 `ClassifyResult.OverrideLlmActive` via
+  `Add-OverrideLlmMarker`; A6 LlmReview merge arms — index-0 carve-out, gated override, system-path denial
+  (reason: `normal_override_llm system path guard denied suppression for index: N`; suppressed entries
+  tagged `(override)`); A7 config.json readmes + docs/config-json-guide.md (root VALUE stays `normal`, D7).
+- T33 (tool gate unaffected, authored 2026-11-29): `test/config/llm-override-tools/` — global
+  normal_override_llm + tool strict ⇒ effective gate STRICT; 6 pins (foreign/system/editable/no-path/
+  control). Vacuity-verified: same XML under tool-normal flips 4/6 (foreign→allow) — the pins detect
+  gate-mode changes. Registered in `src/Run-AllTests.ps1` as `llm-override.preflights` (6),
+  `llm-override` (60), `llm-override-tools` (6).
+- GREEN result (2026-11-29): full `pwsh -NoProfile -File src\Run-AllTests.ps1` = **GRAND TOTAL 1559 /
+  Passed 1559 / Failed 0**, zero flips on the pre-existing 1487. Per-suite: preflights 6/6, decision
+  suite 60/60 (32 cases), T33 6/6.
+- User will run `llm_third_opinion.enforce_disagree: false` in live config (existing D18 switch, config-only).
 
 ## llm_third_opinion: LLM2 third-opinion pair (2026-09-30, DONE, all suites green 1479/1479, +67 new)
 - Design: docs/superpowers/specs/2026-09-30-llm-third-opinion-design.md (17 decisions D1–D16 + sibling cross-reviews §10.1/§10.2). Feature: when `llm_third_opinion` is enabled AND `llm_second_opinion` is enabled+in-scope, the **identical prompt/sampling** is sent to a SECOND endpoint **in parallel** (`[powershell]::Create()` runspaces — host-proof on PS 5.1 + pwsh 7; request body built on the main thread, worker never touches `$script:` state). The two parsed verdicts are compared; **disagreement ⇒ unconditional forced ask** (`*** LLM-DISAGREE ***`, `effect=llm2-disagree`, also overrides a veto-suppression, D5/D7). Agree / LLM2-down ⇒ LLM1 drives today's merge unchanged. LLM1-down ⇒ today's fail-closed ask + LLM2 FYI note. check_blindspot consults get an FYI note only, never a decision change (D9). LLM1 disabled + LLM2 enabled ⇒ skip-note (D3/D13).

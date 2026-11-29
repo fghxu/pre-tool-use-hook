@@ -1,0 +1,48 @@
+{
+  "version": "1.0",
+  "description": "TEST FIXTURE for T33 (normal_override_llm design 4.4): the strictness_gated_tool_name gate is UNAFFECTED by the 4th global value. GLOBAL normal_override_llm + TOOL strict -> effective gate STRICT (Resolve-ToolGate: only global strict forces the gate; a normal-family global defers to the tool value, exactly like 'normal'). Foreign paths ask, editable allow, unextractable fails closed - byte-identical to global 'normal' + tool 'strict'.",
+
+  "global_modifying_strictness": "normal_override_llm",
+  "tool_name_modifying_strictness": "strict",
+
+  "log_file_path": "c:\\temp\\pretoolhook-ovtool-testlogs\\",
+
+  "trusted_pattern": [],
+  "untrusted_pattern": [],
+
+  "intercept_tool_name": [ "Bash" ],
+  "ignore_tool_name": [],
+
+  "strictness_gated_tool_name": [ "Write", "NoPathTool" ],
+
+  "tool_name_mapping": {
+    "Bash": "tool_input.command"
+  },
+
+  "path_tool_mapping": {
+    "Write": "tool_input.file_path"
+  },
+
+  "editable_paths": {
+    "linux": [ "/tmp/" ],
+    "windows": [ "C:\\\\temp\\\\" ]
+  },
+  "system_paths": {
+    "linux": [ "/etc/" ],
+    "windows": [ "[A-Za-z]:\\\\Windows\\\\" ]
+  },
+
+  "commands": {
+    "Linux": {
+      "modifying_strictness": "normal",
+      "description": "Minimal Linux domain.",
+      "read_only": [
+        { "name": "ls", "patterns": ["ls *"], "description": "List files" }
+      ],
+      "strictness_gated": [],
+      "modifying": [
+        { "name": "rm", "patterns": ["rm *"], "risk": "high", "description": "Remove files" }
+      ]
+    }
+  }
+}

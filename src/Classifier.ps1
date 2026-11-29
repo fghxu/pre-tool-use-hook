@@ -319,6 +319,17 @@ function Repair-ResultProperties {
     return $Result
 }
 
+function Add-OverrideLlmMarker {
+    param(
+        [PSCustomObject]$Result,
+        [bool]$Active
+    )
+    if ($Active) {
+        $Result | Add-Member -MemberType NoteProperty -Name 'OverrideLlmActive' -Value $true -Force
+    }
+    return $Result
+}
+
 function Invoke-Classify {
     param(
         [PSCustomObject]$RawInput,
@@ -552,6 +563,7 @@ function Invoke-Classify {
 
     # -- 4a: Domain detection (content-based) --
     $domain = Get-CommandDomain -Command $command
+    $overrideLlmActive = (Get-EffectiveStrictness -Config $Config -Domain $domain) -eq 'normal_override_llm'
 
     # -- 4b: Split into sub-commands --
     $subCommands = @(Split-Commands -Command $command -Domain $domain)
@@ -721,7 +733,7 @@ function Invoke-Classify {
     if ($allCommands.Count -eq 0) {
         $directResult = Resolve-Command -Command $command -Domain $domain -Config $Config
 
-        return (Repair-ResultProperties ([PSCustomObject]@{
+        return (Add-OverrideLlmMarker -Result (Repair-ResultProperties ([PSCustomObject]@{
             Decision    = $directResult.Decision
             Reason      = $directResult.Reason
             # Always 0: a decision was produced (see STEP 1.5 note); exit 2 would
@@ -733,7 +745,7 @@ function Invoke-Classify {
             SubResults  = @($directResult)
             IsSkipped   = $false
             IsUnknown   = $false
-        }))
+        })) -Active $overrideLlmActive)
     }
 
     # -- 4e: Classify each sub-command --
@@ -911,7 +923,7 @@ function Invoke-Classify {
                     if ($sr.MatchedPattern -eq 'redirection-target') { continue }
                     if ($sr.Tier -eq 'unclassified') { $sr.Tier = 'read_only' }
                 }
-                return (Repair-ResultProperties ([PSCustomObject]@{
+                return (Add-OverrideLlmMarker -Result (Repair-ResultProperties ([PSCustomObject]@{
                     Decision    = "allow"
                     Reason      = "read-only (PowerShell AST arbitration)"
                     ExitCode    = 0
@@ -921,7 +933,7 @@ function Invoke-Classify {
                     SubResults  = $subResults.ToArray()
                     IsSkipped   = $false
                     IsUnknown   = $false
-                }))
+                })) -Active $overrideLlmActive)
             }
         }
 
@@ -978,7 +990,7 @@ function Invoke-Classify {
             $reason += ". Pipeline: $pipelineChain"
         }
 
-        return (Repair-ResultProperties ([PSCustomObject]@{
+        return (Add-OverrideLlmMarker -Result (Repair-ResultProperties ([PSCustomObject]@{
             Decision    = "ask"
             Reason      = $reason
             ExitCode    = 0
@@ -988,11 +1000,11 @@ function Invoke-Classify {
             SubResults  = $subResults.ToArray()
             IsSkipped   = $false
             IsUnknown   = $false
-        }))
+        })) -Active $overrideLlmActive)
     }
 
     # All commands are read-only - allow
-    return (Repair-ResultProperties ([PSCustomObject]@{
+    return (Add-OverrideLlmMarker -Result (Repair-ResultProperties ([PSCustomObject]@{
         Decision    = "allow"
         Reason      = "read-only"
         ExitCode    = 0
@@ -1002,7 +1014,7 @@ function Invoke-Classify {
         SubResults  = $subResults.ToArray()
         IsSkipped   = $false
         IsUnknown   = $false
-    }))
+    })) -Active $overrideLlmActive)
 }
 
 # =============================================================================

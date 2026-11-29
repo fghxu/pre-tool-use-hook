@@ -108,6 +108,10 @@ $ErrorActionPreference = "Stop"
 # src/ is three levels up (test/config/llm-review -> repo root -> src).
 # ---------------------------------------------------------------------------
 $fixtureDir = $PSScriptRoot
+$repoRoot   = (Resolve-Path (Join-Path $fixtureDir "..\..\..")).Path
+$tempDir    = Join-Path $repoRoot "temp"
+if (-not (Test-Path $tempDir)) { New-Item -ItemType Directory -Path $tempDir | Out-Null }
+$tempConfigPaths = @()
 $srcDir     = Join-Path $fixtureDir "..\..\..\src"
 $hookPath   = Join-Path $srcDir "Hook.ps1"        # spawned by fullpipe cases
 $configPath = if ($ConfigPath) { $ConfigPath } else { Join-Path $fixtureDir "config.json" }
@@ -591,8 +595,9 @@ foreach ($tc in $testCases) {
         if ($tc.HasAttribute('strictness')) {
             $fpCfg = Get-Content $fpConfigPath -Raw
             $fpCfg = $fpCfg -replace '"global_modifying_strictness": "\w+"', ('"global_modifying_strictness": "' + $tc.GetAttribute('strictness') + '"')
-            $fpConfigPath = 'c:\temp\llm-review-fp-config.json'
+            $fpConfigPath = Join-Path $tempDir 'llm-review-fp-config.json'
             Set-Content $fpConfigPath $fpCfg -Encoding UTF8
+            $tempConfigPaths += $fpConfigPath
         }
         $env:PRETOOLHOOK_CONFIG_PATH = $fpConfigPath
 
@@ -606,6 +611,9 @@ foreach ($tc in $testCases) {
         Remove-Item Env:\PRETOOLHOOK_CONFIG_PATH -ErrorAction SilentlyContinue
         Remove-Item Env:\PRETOOLHOOK_LLMREVIEW_MOCK -ErrorAction SilentlyContinue
         Remove-Item Env:\PRETOOLHOOK_LLMREVIEW_MOCK2 -ErrorAction SilentlyContinue
+        foreach ($tempConfigPath in $tempConfigPaths) {
+            Remove-Item -LiteralPath $tempConfigPath -ErrorAction SilentlyContinue
+        }
 
         # Assert: stdout parses as JSON, permissionDecision matches expected,
         # exit code is 0, and (if asked) the reason carries the eye-catch text.

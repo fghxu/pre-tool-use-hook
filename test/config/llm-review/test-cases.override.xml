@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<commands>
+  <category-group name="OverrideAllow">
+    <test-case expected="allow" category="Ov-T1-GatedInherit" level="complex_commands" min="2" mock="idx:1" in-scope="true" verdict="modifying" effect="veto-suppressed-policy" flagged="1" suppressed="1">
+      <description>Inherited normal_override_llm suppresses a gated git-add veto</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add . && git status]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T2-TerraformPlan" level="complex_commands" min="2" mock="idx:2" effect="veto-suppressed-policy" suppressed="2">
+      <description>Inherited override suppresses a gated terraform-plan veto</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[terraform validate; terraform plan]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T3-KubectlConfig" level="complex_commands" min="2" mock="idx:1" effect="veto-suppressed-policy" suppressed="1">
+      <description>Inherited override suppresses a gated kubectl-config veto</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[kubectl config set-context ctx; kubectl get pods]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T4-ParameterEntry" level="complex_commands" min="1" mock="idx:1" effect="veto-suppressed-policy" suppressed="1">
+      <description>Entry-level normal_override_llm stamps parameter-gated results</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[curl -s -o page.html http://example.com]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T5-DomainOn" config="config.ov-domainon.json" strictness="normal" level="complex_commands" min="2" mock="idx:1" effect="veto-suppressed-policy">
+      <description>Per-domain override works when global strictness is normal</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add . && git status]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T6-PowerShellInherit" config="config.ov-inherit-ps.json" level="complex_commands" min="2" mock="idx:1" effect="veto-suppressed-policy">
+      <description>PowerShell inherits the global override when no domain value exists</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content .\log.txt hi; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T7-GatedVariableTarget" config="config.ov-inherit-ps.json" level="complex_commands" min="2" mock="idx:1" effect="veto-suppressed-policy" reason-not-contains="LLM-VETO">
+      <description>Override permits a gated writer with a variable target</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Copy-Item src.txt $dst; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T8-GatedForeignTarget" config="config.ov-editable.json" level="complex_commands" min="2" mock="idx:1" effect="veto-suppressed-policy">
+      <description>Override permits a gated writer with a non-system foreign target</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Copy-Item a.txt D:\elsewhere\x.txt; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T9-IndexZeroEditableRedirect" level="complex_commands" min="1" mock="idx:0" in-scope="true" verdict="modifying" effect="veto-suppressed-policy" flagged="0" suppressed="0">
+      <description>Index zero is attributable to a locally validated editable redirect (mixed block: read_only sibling keeps the LLM in scope)</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status && git diff > out.txt]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T10-TrustedProgramParity" strictness="normal" level="complex_commands" min="1" mock="idx:1" effect="llm-skipped-trusted-editable">
+      <description>Trusted-program suppression remains unchanged with the feature off</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -File src\Run-AllTests.ps1]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T11-EditableRedirectParity" level="complex_commands" min="1" mock="idx:2" effect="veto-suppressed-policy">
+      <description>Editable redirect suppression remains unchanged</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem c:\temp | Where-Object Name -like '*a*' > .\o.txt]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T12-PlainNormalGatedParity" strictness="normal" level="complex_commands" min="2" mock="idx:1" effect="veto-suppressed-policy">
+      <description>Plain normal mode keeps the legacy safe gated suppression</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add . && git status]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T13-MixedDomains" config="config.ov-inherit-ps.json" level="complex_commands" min="2" mock="idx:1" effect="veto-suppressed-policy" suppressed="1">
+      <description>Per-sub-command override works in a mixed-domain block</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add .; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T14-PowerShellGatedInherit" config="config.ov-inherit-ps.json" level="complex_commands" min="2" mock="idx:1" effect="veto-suppressed-policy">
+      <description>Inherited override suppresses a PowerShell strictness-gated veto</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content .\x.txt 'v'; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T15-NormalPathPolicy" level="complex_commands" min="1" mock="read-only" effect="agree">
+      <description>Global override keeps the normal foreign-redirect fallback behavior</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status > D:\elsewhere\o.txt]]></copilot-command>
+    </test-case>
+    <test-case expected="allow" category="Ov-T16-PairDisagreement" config="config.ov-pair.json" level="complex_commands" min="2" mock="idx:1" mock2="read-only" effect="veto-suppressed-policy" llm2-compare="disagree">
+      <description>With enforce_disagree false, LLM1's gated override remains authoritative</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add . && git status]]></copilot-command>
+    </test-case>
+  </category-group>
+  <category-group name="OverrideAsk">
+    <test-case expected="ask" category="Ov-T17-SystemPathDenied" config="config.ov-inherit-ps.json" level="complex_commands" min="2" mock="idx:1" reason-contains="LLM-VETO;system path" flagged="1" suppressed="" >
+      <description>A literal system-path target preserves the gated LLM veto</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Copy-Item a.txt C:\Windows\b.txt; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T18-ReadOnlyAudit" level="complex_commands" min="2" mock="idx:2" reason-contains="LLM-VETO">
+      <description>A read-only-tier LLM flag remains an ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T19-ReadOnlyAuditNormalParity" strictness="normal" level="complex_commands" min="2" mock="idx:2" reason-contains="LLM-VETO">
+      <description>A read-only-tier LLM flag remains an ask in plain normal mode</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T20-IndexZeroNoRedirect" level="complex_commands" min="1" mock="idx:0" reason-contains="unlisted part of the block">
+      <description>Index zero without a validated redirect remains an ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status && git diff]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T21-ForeignRedirect" config="config.ov-editable.json" level="complex_commands" min="1" mock="idx:0" reason-contains="redirect">
+      <description>A foreign redirect rejected by local path policy remains an ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status > D:\elsewhere\o.txt]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T22-VariableTargetNormalParity" strictness="normal" level="complex_commands" min="2" mock="idx:1" reason-contains="LLM-VETO">
+      <description>Plain normal mode retains the legacy variable-target denial</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Copy-Item src.txt $dst; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T23-ForeignTargetNormalParity" config="config.ov-editable.json" strictness="normal" level="complex_commands" min="2" mock="idx:1" reason-contains="LLM-VETO">
+      <description>Plain normal mode retains the legacy foreign-target denial</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Copy-Item a.txt D:\elsewhere\x.txt; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T24-DomainStrictWins" config="config.ov-strictdomain.json" level="complex_commands" min="2" mock="idx:1" reason-contains="git-add">
+      <description>Explicit domain strictness takes precedence over the global override</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add . && git status]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T25-GlobalStrictForces" strictness="strict" level="complex_commands" min="2" mock="idx:1">
+      <description>Global strict still forces gated commands to ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add . && git status]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T26-ModifyingLocalAsk" level="complex_commands" min="2" mock="idx:1">
+      <description>A locally modifying command remains an ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[rm -rf /var/data/x; git status]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T27-UnregisteredVerb" level="complex_commands" min="2" mock="read-only" effect="disagree-kept-ask">
+      <description>An unregistered verb remains locally ask despite an LLM read-only verdict</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Frobnicate-Thing -x; Get-Date]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T28-LlmDown" level="complex_commands" min="2" mock="down" reason-contains="LLM-DOWN">
+      <description>An unavailable LLM remains fail-closed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add . && git status]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T29-LlmUnusable" level="complex_commands" min="2" mock="garbage" reason-contains="LLM-UNUSABLE">
+      <description>An unusable LLM response remains fail-closed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git add . && git status]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T30-BlindspotParity" level="complex_commands" min="2" mock="modifying" check_blindspot="true" check_blindspot-triggered="true" reason-contains="CHECK_BLINDSPOT">
+      <description>Blindspot consultations do not change local asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Frobnicate-Thing -x]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T31-ParameterNormalGuard" config="config.ov-entryflip.json" level="complex_commands" min="1" mock="idx:1" reason-contains="LLM-VETO">
+      <description>An entry-level normal opts out of the override and retains the path guard</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[curl -s -o D:\elsewhere\page.html http://example.com]]></copilot-command>
+    </test-case>
+    <test-case expected="ask" category="Ov-T32-SystemRedirect" level="complex_commands" min="1" mock="idx:0">
+      <description>A locally rejected system-path redirect remains an ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status > C:\Windows\o.txt]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

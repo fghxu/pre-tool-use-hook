@@ -1327,6 +1327,8 @@ function Invoke-LlmReview {
                 $vetoIdx = @()
                 $suppIdx = @()
                 $pgDenied = @()
+                $overrideSuppressedIdx = @()
+                $overrideDeniedIdx = @()
                 # strict_gate_override_llm (2026-09-16, default false): when true, a
                 # local strictness_gated decision UNCONDITIONALLY overpowers an online
                 # LLM veto (trusted_program-style; path guard bypassed). When false/
@@ -1334,7 +1336,23 @@ function Invoke-LlmReview {
                 $gateOverride = ($Config._compiled.llmSecondOpinion -and
                     $Config._compiled.llmSecondOpinion.StrictGateOverrideLlm)
                 foreach ($ix in $verdict.Indices) {
-                    if ($ix -eq 0) { $vetoIdx += 0; continue }   # unlisted danger: never suppressible (P3)
+                    if ($ix -eq 0) {
+                        $redirects = @()
+                        if ($localDecision -eq 'allow' -and $ClassifyResult.OverrideLlmActive) {
+                            $redirects = @($ClassifyResult.SubResults | Where-Object {
+                                $_.MatchedPattern -eq 'redirection-target' -and "$($_.Tier)" -eq 'editable_path'
+                            })
+                        }
+                        if ($redirects.Count -gt 0 -and
+                            -not (Test-CommandTargetsSystemPaths -Command $ClassifyResult.Command -Config $Config)) {
+                            $suppIdx += 0
+                            $overrideSuppressedIdx += 0
+                        }
+                        else {
+                            $vetoIdx += 0
+                        }
+                        continue
+                    }   # unlisted danger remains unsuppressible unless attributed to a validated editable redirect.
                     $sub = $scope.SubCommands[$ix - 1]
                     $isGated = ($sub -and $sub.Tier -eq 'strictness_gated')
                     # Option B: a trusted_program sub-command is UNCONDITIONALLY
@@ -1362,6 +1380,16 @@ function Invoke-LlmReview {
                         # the sub-command text canonicalizes to a system path, DENY the
                         # suppression (veto stands) and record why.
                         $suppIdx += $ix
+                    }
+                    elseif ($isGated -and $sub.PSObject.Properties['OverrideLlm'] -and $sub.OverrideLlm -and
+                            -not (Test-CommandTargetsSystemPaths -Command $sub.Command -Config $Config)) {
+                        $suppIdx += $ix
+                        $overrideSuppressedIdx += $ix
+                    }
+                    elseif ($isGated -and $sub.PSObject.Properties['OverrideLlm'] -and $sub.OverrideLlm) {
+                        $vetoIdx += $ix
+                        $pgDenied += $ix
+                        $overrideDeniedIdx += $ix
                     }
                     elseif ($isGated -and $gateOverride) {
                         # Switch on: local gated decision overpowers the LLM, exactly
@@ -1404,9 +1432,13 @@ function Invoke-LlmReview {
                         foreach ($sx in $suppIdx) {
                             $st = "$($scope.SubCommands[$sx - 1].Command)"
                             if ($st.Length -gt 60) { $st = $st.Substring(0, 60) }
-                            $suppTexts += "'$st' [$sx]"
+                            $overrideTag = if ($sx -in $overrideSuppressedIdx) { ' (override)' } else { '' }
+                            $suppTexts += "'$st' [$sx]$overrideTag"
                         }
                         $reason += " | suppressed as policy: " + ($suppTexts -join ', ')
+                    }
+                    if ($overrideDeniedIdx.Count -gt 0) {
+                        $reason += " | normal_override_llm system path guard denied suppression for index: " + ($overrideDeniedIdx -join ',')
                     }
                     $reason += " | local reason: $localReason"
                     $ClassifyResult.Decision = 'ask'
