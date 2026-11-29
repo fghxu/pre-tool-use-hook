@@ -586,6 +586,7 @@ function Invoke-Classify {
 
     # -- 4a: Domain detection (content-based) --
     $domain = Get-CommandDomain -Command $command
+    $overrideLlmActive = (Get-EffectiveStrictness -Config $Config -Domain $domain) -eq 'normal_override_llm'
 
     # -- 4b: Split into sub-commands --
     $subCommands = @(Split-Commands -Command $command -Domain $domain)
@@ -755,7 +756,7 @@ function Invoke-Classify {
     if ($allCommands.Count -eq 0) {
         $directResult = Resolve-Command -Command $command -Domain $domain -Config $Config
 
-        return (Repair-ResultProperties ([PSCustomObject]@{
+        return (Add-OverrideLlmMarker -Result (Repair-ResultProperties ([PSCustomObject]@{
             Decision    = $directResult.Decision
             Reason      = $directResult.Reason
             # Always 0: a decision was produced (see STEP 1.5 note); exit 2 would
@@ -767,7 +768,7 @@ function Invoke-Classify {
             SubResults  = @($directResult)
             IsSkipped   = $false
             IsUnknown   = $false
-        }))
+        })) -Active $overrideLlmActive)
     }
 
     # -- 4e: Classify each sub-command --

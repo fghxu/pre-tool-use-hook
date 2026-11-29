@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  T33 (normal_override_llm design 4.4 / D5): the tool gate is UNAFFECTED by the
+  4th global strictness value. This fixture pairs global_modifying_strictness
+  = normal_override_llm with tool_name_modifying_strictness = strict, so the
+  effective gate is STRICT (Resolve-ToolGate only treats global 'strict' as
+  forcing; a normal-family global defers to the tool value, exactly as
+  'normal' does). Every case below is a pin of the strict gate's behavior -
+  identical to the global='normal' twin suite in
+  test/config/test-strictness-gate/tool-gate/.
+  Run from repo root:
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File src/TestRunner.ps1 `
+      -XmlPath test/config/llm-override-tools/test-cases.xml `
+      -ConfigPath test/config/llm-override-tools/config.json
+  (or via the wrapper: pwsh -NoProfile -File test/config/llm-override-tools/Run-Tests.ps1)
+-->
+<commands>
+  <category-group name="Ov-ToolGate">
+
+    <!-- T33 core: foreign write path still asks through the STRICT tool gate
+         even though the global strictness is normal_override_llm. -->
+    <test-case expected="ask" reason-contains="strict mode" category="T33-Foreign">
+      <description>Write D:\work\x.txt - foreign path asks (gate stays strict under normal_override_llm global)</description>
+      <tool-name>Write</tool-name>
+      <tool-input-json>{"file_path":"D:\\work\\x.txt","content":"x"}</tool-input-json>
+    </test-case>
+    <test-case expected="ask" reason-contains="strict mode" category="T33-Foreign">
+      <description>Write C:\Users\someone\doc.txt - outside editable roots asks</description>
+      <tool-name>Write</tool-name>
+      <tool-input-json>{"file_path":"C:\\Users\\someone\\doc.txt","content":"x"}</tool-input-json>
+    </test-case>
+
+    <!-- system_paths is ABSOLUTE: asks in every mode. -->
+    <test-case expected="ask" reason-contains="system path" category="T33-System">
+      <description>Write C:\Windows\evil.dll - system path asks</description>
+      <tool-name>Write</tool-name>
+      <tool-input-json>{"file_path":"C:\\Windows\\evil.dll","content":"x"}</tool-input-json>
+    </test-case>
+
+    <!-- editable root still allows in strict gate mode (classified, not skipped). -->
+    <test-case expected="allow" reason-contains="editable/CWD target" category="T33-Editable">
+      <description>Write C:\temp\notes.txt - editable root allows in strict gate mode</description>
+      <tool-name>Write</tool-name>
+      <tool-input-json>{"file_path":"C:\\temp\\notes.txt","content":"x"}</tool-input-json>
+    </test-case>
+
+    <!-- unextractable path fails closed in strict gate mode. -->
+    <test-case expected="ask" reason-contains="fails closed" category="T33-Unextractable">
+      <description>NoPathTool (no path mapping) - asks in strict gate mode</description>
+      <tool-name>NoPathTool</tool-name>
+      <tool-input-json>{"foo":"bar"}</tool-input-json>
+    </test-case>
+
+    <!-- control: intercepted command tool classifies read-only as usual. -->
+    <test-case expected="allow" category="T33-Control">
+      <description>Bash ls /tmp - intercepted command tool classifies read-only</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

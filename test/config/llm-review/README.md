@@ -66,7 +66,38 @@ the RECONCILE line (flagged/suppressed/veto → FINAL). Same formatter as the
 production `.log` (`Format-LlmLogBlock`). Fullpipe child-hook writes also go to
 that directory (set via `log_file_path` in the fixture config), never your
 real hook logs.
+## `test-cases.override.xml` — the normal_override_llm suite (2026-10-16)
 
+The 4th strictness value's decision suite (spec + design:
+`docs/Updates/Update-2026-10-16-strictness-normal-override-llm-*.md`): 32
+cases (16 allow / 16 ask) + 7 fixture configs (`config.ov*.json`) pinning the
+two new LLM-merge suppression arms — (D1) gated-tier vetoes suppressed unless a
+literal system-path target, (D3) index-0 vetoes attributed to validated
+editable redirects — plus the guard law (D4: absent domain keys inherit the
+normal-family global).
+
+```powershell
+pwsh -NoProfile -File test/config/llm-review/Run-Tests.ps1 -XmlPath test/config/llm-review/test-cases.override.xml -ConfigPath test/config/llm-review/config.ov.json   # from repo root
+pwsh -NoProfile -File test/config/llm-review/Run-Ov-Preflights.ps1   # PF-1..PF-6 config/inheritance units
+```
+
+Runner caveats (baked into the cases — do not "fix" them away): always pass
+`-ConfigPath config.ov.json` (the runner resets every no-`strictness`-attr
+case's global to the BASE config's value, so variant fixtures assume global =
+`normal_override_llm`); every case pins `level="complex_commands"`; run from
+the repo root (or pass `-Cwd <repo root>`) so CWD-relative redirect targets
+resolve to `editable_path`.
+
+**A4 property flow** (design §2/A4, verified end-to-end by T1/T4/T31):
+`Resolve-Command` stamps `OverrideLlm` on gated allow results
+(`New-ResolutionResult` and the parameter-rule site in `src/Resolver.ps1`);
+`Invoke-Classify` STEP 4e adds those resolution objects to `SubResults` **by
+reference** (`$r = Resolve-Command ...` then `$subResults.Add($r)` in
+`src/Classifier.ps1` — there is no field whitelist/copy list), so the
+NoteProperty reaches `Invoke-LlmReview` untouched. The result-level
+`OverrideLlmActive` flag is stamped by `Add-OverrideLlmMarker` on the final
+returns (after `Repair-ResultProperties`). The tool-gate twin (T33, D5 pin)
+lives in `test/config/llm-override-tools/`.
 ## `http/` — the LLM-CALL suite (real HTTP path, local mock server)
 
 The main suite above injects verdicts via the mock env var, so it never

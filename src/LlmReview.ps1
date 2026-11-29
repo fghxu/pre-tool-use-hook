@@ -1599,6 +1599,9 @@ function Invoke-LlmReview {
                         }
                         $reason += " | suppressed as policy: " + ($suppTexts -join ', ')
                     }
+                    if ($overrideDeniedIdx.Count -gt 0) {
+                        $reason += " | normal_override_llm system path guard denied suppression for index: " + ($overrideDeniedIdx -join ',')
+                    }
                     $reason += " | local reason: $localReason"
                     $ClassifyResult.Decision = 'ask'
                     $ClassifyResult.Reason = $reason

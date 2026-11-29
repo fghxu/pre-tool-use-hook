@@ -681,8 +681,8 @@ function Test-ConfigSchema {
             }
         }
 
-        # Validate optional per-domain modifying_strictness (guard: only consulted
-        # when the global modifying_strictness is 'normal' — see Get-EffectiveStrictness)
+        # Validate optional per-domain modifying_strictness (consulted when the
+        # global value is in the normal family — see Get-EffectiveStrictness).
         if (Get-Member -InputObject $domain -Name 'modifying_strictness' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
             if ($domain.modifying_strictness -notin @('strict', 'normal', 'loose', 'normal_override_llm')) {
                 throw "Configuration validation failed: domain '$domainKey' modifying_strictness must be 'strict', 'normal', 'loose', or 'normal_override_llm', got '$($domain.modifying_strictness)'"
@@ -718,7 +718,7 @@ function Test-ConfigSchema {
                     throw "Configuration validation failed: parameter_commands entry '$cmdName' (domain '$domainKey') must have 'default' of 'read-only' or 'modifying'"
                 }
                 # Entry-level modifying_strictness (optional): per-entry strictness
-                # mode, consulted only when the global is 'normal' (see Get-EffectiveStrictness).
+                # mode, consulted when the global value is in the normal family.
                 if (Get-Member -InputObject $pEntry -Name 'modifying_strictness' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
                     if ($pEntry.modifying_strictness -notin @('strict','normal','loose','normal_override_llm')) {
                         throw "Configuration validation failed: parameter_commands entry '$cmdName' (domain '$domainKey') modifying_strictness must be 'strict', 'normal', 'loose', or 'normal_override_llm', got '$($pEntry.modifying_strictness)'"

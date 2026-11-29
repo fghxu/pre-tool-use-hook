@@ -258,9 +258,10 @@ Each domain may carry a `strictness_gated` array between `read_only` and `modify
 Entry shape is identical (`name` / `patterns` / `risk` / `description`); `risk` is what
 the prompt shows when the entry asks.
 
-Decision: **allow** when the effective strictness is `normal` or `loose`, **ask** when
-it is `strict`. Use it for commands that are technically modifying but safe enough to
-auto-approve day-to-day (e.g. `git add`) while still prompting under strict.
+Decision: **allow** when the effective strictness is `normal`, `normal_override_llm`,
+or `loose`, **ask** when it is `strict`. Use it for commands that are technically
+modifying but safe enough to auto-approve day-to-day (e.g. `git add`) while still
+prompting under strict.
 
 ### Per-domain `modifying_strictness` + the global guard
 
@@ -286,7 +287,26 @@ Effective strictness drives three things: the `strictness_gated` tier, AWS CLI
 flag-stripping (active only when the AWS domain is effectively normal-family), and
 parameter_commands unrecognized-value handling (asks unless effectively loose).
 Path policy (`system_paths` / `editable_paths` / CWD) is cross-domain and always
-uses the **global** value.
+uses the **global** value; `normal_override_llm` behaves as `normal` for that
+policy.
+
+`normal_override_llm` is normal-family for strictness resolution and every
+non-LLM decision. During attributed LLM reconciliation it adds only two
+suppression cases: (1) a flagged `strictness_gated` sub-command is suppressible
+even when `Test-GatedInvocationSafe` would deny, except when its text contains a
+literal system-path target; (2) an index-0 flag is suppressible only when local
+classification allowed the whole command and a redirect target was locally
+validated as `editable_path`, with no literal system path anywhere in the
+command. Index 0 without such a redirect, `read_only` flags, locally unknown
+tiers, LLM-down/unusable results, and the tool-name gate retain their existing
+behavior. `tool_name_modifying_strictness` remains three-valued
+(`strict | normal | loose`) and rejects `normal_override_llm`.
+
+For a gradual rollout, leave the tracked root `config.json` at `normal` and
+set `commands.<domain>.modifying_strictness` or a specific
+`parameter_commands.<name>.modifying_strictness` to `normal_override_llm` in
+your local `config.local.json`. An absent per-domain value inherits a global
+`normal_override_llm`; set it explicitly to `normal` to opt that domain out.
 
 **What `normal_override_llm` adds** (design 2026-10-16; needs `llm_second_opinion.enabled`
 to matter): two new arms in the LLM merge, inserted after the trusted/editable
@@ -402,10 +422,10 @@ against the tier the local engine recorded for that sub-command:
 
 | Flagged sub-command's local tier | Result |
 |----------------------------------|--------|
-| `strictness_gated` (risk:low, allows in normal mode) | **suppressed as policy** — no veto, *unless* the stage-2 path-guard refuses (below); if every flag suppresses, the final decision stays the local one (`effect=veto-suppressed-policy`) |
+| `strictness_gated` (risk:low) | **suppressed as policy** when the stage-2 path-guard allows; under effective `normal_override_llm`, also suppresses despite a stage-2 denial unless a literal system-path target exists |
 | `read_only` | **veto** → ask, reason names the offender with its index |
 | unknown / untiered | **veto** (never suppressible) |
-| index `0` ("something modifying not in the list") | **veto** (never suppressible) |
+| index `0` ("something modifying not in the list") | **veto**, except under `normal_override_llm` when attributed to a locally validated editable redirect (see above) |
 
 **Stage-2 path-guard (phase III).** Before a gated flag is suppressed, the
 guard (`Test-GatedInvocationSafe`) checks *where* the gated command writes —
