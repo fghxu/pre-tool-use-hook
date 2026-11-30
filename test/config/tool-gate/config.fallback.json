@@ -1,0 +1,50 @@
+{
+  "version": "1.0",
+  "description": "TEST FIXTURE for candidate field-path fallback ('a|b'). NORMAL global mode, tool gate NORMAL (default).",
+
+  "global_modifying_strictness": "normal",
+  "tool_name_modifying_strictness": "normal",
+
+  "log_file_path": "c:\\temp\\pretoolhook-toolgate-testlogs\\",
+
+  "trusted_pattern": [],
+  "untrusted_pattern": [],
+
+  "intercept_tool_name": [ "Bash" ],
+  "ignore_tool_name": [ "Read" ],
+
+  "strictness_gated_tool_name": [ "Write", "Edit", "MultiReplace" ],
+
+  "tool_name_mapping": {
+    "Bash": "tool_input.command|tool_input.cmd"
+  },
+
+  "path_tool_mapping": {
+    "Write": "tool_input.file_path|tool_input.path",
+    "Edit": "tool_input.file_path|tool_input.path",
+    "MultiReplace": "tool_input.replacements[*].filePath|tool_input.file_path"
+  },
+
+  "editable_paths": {
+    "linux": [ "/tmp/" ],
+    "windows": [ "C:\\\\temp\\\\" ]
+  },
+  "system_paths": {
+    "linux": [ "/etc/" ],
+    "windows": [ "[A-Za-z]:\\\\Windows\\\\" ]
+  },
+
+  "commands": {
+    "Linux": {
+      "modifying_strictness": "normal",
+      "description": "Minimal Linux domain.",
+      "read_only": [
+        { "name": "ls", "patterns": ["ls *"], "description": "List files" }
+      ],
+      "strictness_gated": [],
+      "modifying": [
+        { "name": "rm", "patterns": ["rm *"], "risk": "high", "description": "Remove files" }
+      ]
+    }
+  }
+}

@@ -218,6 +218,15 @@ Resolve-PathPolicy(canonicalized path):
 
 The path is canonicalized first (`ConvertTo-CanonicalWritePath`): `\\?\` and `\\?\UNC\` prefixes stripped, `/`↔`\` unified, `..` collapsed via `GetFullPath` (drive/relative/UNC only; POSIX-absolute and `~` paths unified without `GetFullPath`), relative paths anchored to the payload CWD.
 
+**Candidate lists (`|`).** A value may list several dot-paths separated by `|`, tried **left to right**; the first candidate that yields a non-empty value wins. Extraction tries them in order and never errors on a missing candidate. Use it when different harnesses name the same field differently:
+
+```json
+"Write": "tool_input.file_path|tool_input.path",
+"Edit":  "tool_input.file_path|tool_input.path"
+```
+
+VS Code Copilot Chat sends `file_path` while Copilot CLI / the str_replace_editor family send `path`; without the fallback a `path`-shaped payload extracts nothing and the gate silently allows. The same syntax works in `tool_name_mapping` (§7) for command tools. `Load-Config` rejects an empty candidate segment (`a||b`, `|a`, `a|`) so a typo cannot degrade a gate silently.
+
 **Semantics:**
 - **Location-only** — writing an executable extension inside an editable root *allows* (`C:\temp\evil.exe` → allow). Execution of that file by a command tool is governed separately by the command-side exe pattern + classification.
 - **Extraction failure → ask** (fail-safe; no heuristic fallback on file content).

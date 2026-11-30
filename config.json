@@ -180,14 +180,7 @@
   "_comment_intercept_tool_name": "Tool names the hook inspects. Each intercepted tool is classified via tool_name_mapping (command tools) or path_tool_mapping (file tools) below; an intercepted tool with no mapping asks by default. Tools in neither list also ask by default.",
   "intercept_tool_name": [
 		"send_to_terminal",
-		"run_notebook_cell",
-		"install_extension",
-		"github_repo",
-		"run_vscode_command",
 		"run_in_terminal",
-		"vscode_get_confirmation",
-		"vscode_get_confirmation_with_options",
-		"vscode_get_terminal_confirmation",
 		"edit_notebook_file",
 		"insert_edit_into_file",
 
@@ -205,13 +198,9 @@
     "create_directory",
     "create_new_workspace",
     "create_new_jupyter_notebook",
-    "kill_terminal",
-    "create_and_run_task",
-    "runSubagent",
     "edit_files",
 	"replace_string_in_file",
     "multi_replace_string_in_file",
-	"stop_powershell",
     
 	"Write",
 	"Edit",
@@ -307,7 +296,24 @@
 		"ExitPlanMode",
 		"TaskStop",
 		"Agent",
-		"ScheduleWakeup"
+		"ScheduleWakeup",
+
+		"stop_powershell",
+		"kill_terminal",
+		"runSubagent",
+		"vscode_get_confirmation",
+		"vscode_get_confirmation_with_options",
+		"vscode_get_terminal_confirmation",
+
+		"github-mcp-server-get_file_contents",
+		"github-mcp-server-list_pull_requests",
+		"github-mcp-server-search_code",
+		"github-mcp-server-search_issues",
+
+		"list_powershell",
+		"list_sessions",
+		"read_agent",
+		"rename_chat"
 
   ],
 
@@ -321,11 +327,11 @@
   },
 
 
-  "_comment_path_tool_mapping": "File-writing tools: tool name => JSON dot-path into the hook payload that yields the target file/directory path. These are decided by path policy (system_paths / editable_paths / current working directory subtree), NOT by the command tiers.",
+  "_comment_path_tool_mapping": "File-writing tools: tool name => JSON dot-path into the hook payload that yields the target file/directory path. A value may list several dot-paths separated by '|', tried left to right; the first non-empty candidate wins (e.g. Claude/Copilot CLI send 'path' while VS Code Copilot Chat sends 'file_path'). These are decided by path policy (system_paths / editable_paths / current working directory subtree), NOT by the command tiers.",
   "path_tool_mapping": {
-	"Write": "tool_input.file_path",
-	"Edit": "tool_input.file_path",
-	"MultiEdit": "tool_input.file_path",
+	"Write": "tool_input.file_path|tool_input.path",
+	"Edit": "tool_input.file_path|tool_input.path",
+	"MultiEdit": "tool_input.file_path|tool_input.path",
 	"NotebookEdit": "tool_input.notebook_path",
 	"create_file": "tool_input.filePath",
 	"replace_string_in_file": "tool_input.filePath",

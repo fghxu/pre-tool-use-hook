@@ -333,20 +333,36 @@ function New-AnswerDeadlineAskResult {
     }
 }
 
+function Split-FieldPathCandidates {
+    <# Split a mapping value into ordered dot-path candidates on '|'.
+       'tool_input.file_path|tool_input.path' yields two candidates; a plain
+       single dot-path yields one. Empty/whitespace segments are dropped. #>
+    param([string]$FieldPath)
+    if ([string]::IsNullOrWhiteSpace($FieldPath)) { return }
+    foreach ($candidate in ($FieldPath -split '\|')) {
+        $trimmed = $candidate.Trim()
+        if ($trimmed.Length -gt 0) { $trimmed }
+    }
+}
+
 function Get-InputFieldValue {
-    <# Traverse a dot-path (e.g. 'tool_input.file_path') on the raw input object.
-       Returns the trimmed string value, or $null if any segment is missing/empty. #>
+    <# Traverse the first resolvable candidate dot-path on the raw input object.
+       A mapping value may list several candidates separated by '|'; they are
+       tried left to right and the first non-empty string wins. Returns the
+       trimmed string value, or $null when no candidate resolves. #>
     param([PSCustomObject]$RawInput, [string]$FieldPath)
     if (-not $FieldPath) { return $null }
-    $current = $RawInput
-    foreach ($part in ($FieldPath -split '\.')) {
-        if ($null -eq $current) { return $null }
-        if ($current.PSObject.Properties.Name -contains $part) {
-            $current = $current.$part
+    foreach ($candidate in @(Split-FieldPathCandidates $FieldPath)) {
+        $current = $RawInput
+        foreach ($part in ($candidate -split '\.')) {
+            if ($null -eq $current) { break }
+            if ($current.PSObject.Properties.Name -contains $part) {
+                $current = $current.$part
+            }
+            else { $current = $null; break }
         }
-        else { return $null }
+        if ($current -is [string] -and $current.Trim().Length -gt 0) { return $current.Trim() }
     }
-    if ($current -is [string] -and $current.Trim().Length -gt 0) { return $current.Trim() }
     return $null
 }
 
@@ -354,14 +370,22 @@ function Get-InputFieldValues {
     <# Like Get-InputFieldValue, but a mapping segment may end with [*] to
        enumerate a JSON array and collect a leaf from each element. Example:
        'tool_input.replacements[*].filePath' yields one filePath per replacement.
-       Scalar dot-paths (no [*]) return a single-element array. Missing segments
-       or a non-array at [*] collect nothing (caller treats empty as fail-safe). #>
+       A '|'-separated candidate list is tried left to right and the first
+       candidate that collects at least one leaf wins, so
+       'tool_input.replacements[*].filePath|tool_input.file_path' falls back to
+       a scalar field when the array is absent. Missing segments or a non-array
+       at [*] collect nothing (caller treats empty as fail-safe). #>
     param([PSCustomObject]$RawInput, [string]$FieldPath)
-    if ([string]::IsNullOrWhiteSpace($FieldPath) -or $null -eq $RawInput) { return }
-    $collected = [System.Collections.Generic.List[string]]::new()
-    $segments = @($FieldPath -split '\.')
-    [void](Resolve-FieldPathLeaves -Node $RawInput -Index 0 -Segments $segments -Collected $collected)
-    foreach ($s in $collected) { $s }
+    if ($null -eq $RawInput) { return }
+    foreach ($candidate in @(Split-FieldPathCandidates $FieldPath)) {
+        $collected = [System.Collections.Generic.List[string]]::new()
+        $segments = @($candidate -split '\.')
+        [void](Resolve-FieldPathLeaves -Node $RawInput -Index 0 -Segments $segments -Collected $collected)
+        if ($collected.Count -gt 0) {
+            foreach ($s in $collected) { $s }
+            return
+        }
+    }
 }
 
 function Resolve-FieldPathLeaves {
@@ -423,16 +447,19 @@ function Get-CommandFromInput {
         if ($fieldPath) {
             $mapped = Get-InputFieldValue -RawInput $RawInput -FieldPath $fieldPath
             if ($mapped) { return $mapped }
-            # Object at path with .command sub-field (VS Code Copilot pattern)
-            $pathParts = $fieldPath -split '\.'
-            $current = $RawInput
-            foreach ($part in $pathParts) {
-                if ($null -eq $current) { break }
-                if ($current.PSObject.Properties.Name -contains $part) { $current = $current.$part } else { $current = $null; break }
-            }
-            if ($null -ne $current -and $current -isnot [string] -and ($current.PSObject.Properties.Name -contains 'command') -and $current.command -is [string]) {
-                $trimmed = $current.command.Trim()
-                if ($trimmed.Length -gt 0) { return $trimmed }
+            # Object at path with .command sub-field (VS Code Copilot pattern).
+            # Walk every candidate so a composite mapping cannot disable it.
+            foreach ($candidate in @(Split-FieldPathCandidates $fieldPath)) {
+                $pathParts = $candidate -split '\.'
+                $current = $RawInput
+                foreach ($part in $pathParts) {
+                    if ($null -eq $current) { break }
+                    if ($current.PSObject.Properties.Name -contains $part) { $current = $current.$part } else { $current = $null; break }
+                }
+                if ($null -ne $current -and $current -isnot [string] -and ($current.PSObject.Properties.Name -contains 'command') -and $current.command -is [string]) {
+                    $trimmed = $current.command.Trim()
+                    if ($trimmed.Length -gt 0) { return $trimmed }
+                }
             }
         }
         # Fall through to heuristic - mapping path didn't yield a usable string

@@ -378,6 +378,139 @@ catch {
 }
 
 # =============================================================================
+# CANDIDATE FIELD-PATH FALLBACK ('a|b')
+#
+# A mapping value may list several dot-paths separated by '|'. Extraction
+# tries them left to right and stops at the first candidate that yields a
+# non-empty value. Rationale and evidence: docs/spec-tool-mapping-coverage.md
+# =============================================================================
+$cfgFallback = Load-Config -Path (Join-Path $fixtureDir "config.fallback.json")
+
+# --- second candidate is used when the first is absent ---
+$rawPathOnly = [PSCustomObject]@{
+    tool_name  = "Write"
+    tool_input = [PSCustomObject]@{ path = "C:\Windows\evil.dll"; file_text = "x" }
+}
+$r = Invoke-Classify -RawInput $rawPathOnly -IDE "Copilot" -Config $cfgFallback
+Record-Result -Ok ($r.Decision -eq "ask") -Name "Fallback-PathSecondUsed" -Detail "Write with only 'path' to system path -> Decision=$($r.Decision) (expected ask; second candidate must be used)"
+
+# --- first candidate wins when both are present ---
+$rawBoth = [PSCustomObject]@{
+    tool_name  = "Write"
+    tool_input = [PSCustomObject]@{ file_path = "C:\temp\notes.txt"; path = "C:\Windows\evil.dll" }
+}
+$r = Invoke-Classify -RawInput $rawBoth -IDE "Copilot" -Config $cfgFallback
+Record-Result -Ok ($r.Decision -eq "allow") -Name "Fallback-FirstWins" -Detail "Write file_path=editable + path=system -> Decision=$($r.Decision) (expected allow; first candidate wins)"
+
+# --- first candidate alone still behaves ---
+$rawFirstOnly = [PSCustomObject]@{
+    tool_name  = "Write"
+    tool_input = [PSCustomObject]@{ file_path = "C:\Windows\evil.dll" }
+}
+$r = Invoke-Classify -RawInput $rawFirstOnly -IDE "Copilot" -Config $cfgFallback
+Record-Result -Ok ($r.Decision -eq "ask") -Name "Fallback-PathFirstWhenOnly" -Detail "Write with only 'file_path' to system path -> Decision=$($r.Decision) (expected ask)"
+
+# --- command mapping falls back to the second candidate ---
+$rawCmdOnly = [PSCustomObject]@{
+    tool_name  = "Bash"
+    tool_input = [PSCustomObject]@{ cmd = "rm -rf /" }
+}
+$r = Invoke-Classify -RawInput $rawCmdOnly -IDE "Copilot" -Config $cfgFallback
+Record-Result -Ok ($r.Decision -eq "ask") -Name "Fallback-CommandSecondUsed" -Detail "Bash with only 'cmd' -> Decision=$($r.Decision) exit path (expected ask via command classification, not a fatal)"
+
+# --- array candidate falls back to a scalar candidate ---
+$rawArrayMiss = [PSCustomObject]@{
+    tool_name  = "MultiReplace"
+    tool_input = [PSCustomObject]@{ file_path = "C:\Windows\evil.dll" }
+}
+$r = Invoke-Classify -RawInput $rawArrayMiss -IDE "Copilot" -Config $cfgFallback
+Record-Result -Ok ($r.Decision -eq "ask") -Name "Fallback-ArrayFallback" -Detail "MultiReplace without replacements, file_path=system -> Decision=$($r.Decision) (expected ask; scalar candidate used)"
+
+# --- array candidate alone still behaves ---
+$rawArrayHit = [PSCustomObject]@{
+    tool_name  = "MultiReplace"
+    tool_input = [PSCustomObject]@{ replacements = @([PSCustomObject]@{ filePath = "C:\Windows\evil.dll"; oldString = "a"; newString = "b" }) }
+}
+$r = Invoke-Classify -RawInput $rawArrayHit -IDE "Copilot" -Config $cfgFallback
+Record-Result -Ok ($r.Decision -eq "ask") -Name "Fallback-ArrayFirstWins" -Detail "MultiReplace replacements[*].filePath=system -> Decision=$($r.Decision) (expected ask)"
+
+# --- mapping value validation: empty middle segment ---
+try {
+    $cfgRaw = Get-Content (Join-Path $fixtureDir "config.fallback.json") -Raw | ConvertFrom-Json
+    $cfgRaw.path_tool_mapping.Write = "tool_input.file_path||tool_input.path"
+    $tmpBad = Join-Path $env:TEMP ("toolgate-emptyseg-" + [guid]::NewGuid().ToString("N") + ".json")
+    $cfgRaw | ConvertTo-Json -Depth 10 | Set-Content $tmpBad -Encoding UTF8
+    try {
+        $null = Load-Config -Path $tmpBad
+        Record-Result -Ok $false -Name "Validate-EmptyMiddleSegment" -Detail "Load-Config did NOT throw for 'tool_input.file_path||tool_input.path'"
+    }
+    catch {
+        $ok = $_.Exception.Message -match 'path_tool_mapping'
+        Record-Result -Ok $ok -Name "Validate-EmptyMiddleSegment" -Detail "threw but unexpected message: $($_.Exception.Message)"
+    }
+    finally {
+        Remove-Item $tmpBad -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Record-Result -Ok $false -Name "Validate-EmptyMiddleSegment" -Detail "harness error: $($_.Exception.Message)"
+}
+
+# --- mapping value validation: trailing empty segment ---
+try {
+    $cfgRaw2 = Get-Content (Join-Path $fixtureDir "config.fallback.json") -Raw | ConvertFrom-Json
+    $cfgRaw2.tool_name_mapping.Bash = "tool_input.command|"
+    $tmpBad2 = Join-Path $env:TEMP ("toolgate-trailseg-" + [guid]::NewGuid().ToString("N") + ".json")
+    $cfgRaw2 | ConvertTo-Json -Depth 10 | Set-Content $tmpBad2 -Encoding UTF8
+    try {
+        $null = Load-Config -Path $tmpBad2
+        Record-Result -Ok $false -Name "Validate-TrailingSegment" -Detail "Load-Config did NOT throw for trailing '|' in 'tool_input.command|'"
+    }
+    catch {
+        $ok = $_.Exception.Message -match 'tool_name_mapping'
+        Record-Result -Ok $ok -Name "Validate-TrailingSegment" -Detail "threw but unexpected message: $($_.Exception.Message)"
+    }
+    finally {
+        Remove-Item $tmpBad2 -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Record-Result -Ok $false -Name "Validate-TrailingSegment" -Detail "harness error: $($_.Exception.Message)"
+}
+
+# =============================================================================
+# COVERAGE - the shipped config must not contain a dead gate
+#
+# A gated tool with no path mapping silently allows (pathless payload -> "no
+# path"). An intercepted tool with no command mapping is a Fatal exit 2 on
+# every call. Both are config defects, so guard them at the repo level.
+# =============================================================================
+try {
+    $repoConfigPath = Join-Path $srcDir "..\config.json"
+    $repoCfg = Load-Config -Path $repoConfigPath
+    $patchTextTools = @('apply_patch', 'edit_files')
+
+    $gatedMissing = @()
+    foreach ($t in @($repoCfg.strictness_gated_tool_name)) {
+        if ($t -in $patchTextTools) { continue }
+        $f = Get-MappedToolNameField -ToolName $t -Mapping $repoCfg.path_tool_mapping
+        if (-not $f) { $gatedMissing += $t }
+    }
+    Record-Result -Ok ($gatedMissing.Count -eq 0) -Name "Coverage-GatedToolsHavePath" -Detail "gated tools with no path mapping: $($gatedMissing -join ', ')"
+
+    $interceptMissing = @()
+    foreach ($t in @($repoCfg.intercept_tool_name)) {
+        $c = Get-MappedToolNameField -ToolName $t -Mapping $repoCfg.tool_name_mapping
+        $p = Get-MappedToolNameField -ToolName $t -Mapping $repoCfg.path_tool_mapping
+        if (-not $c -and -not $p) { $interceptMissing += $t }
+    }
+    Record-Result -Ok ($interceptMissing.Count -eq 0) -Name "Coverage-InterceptToolsHaveCommand" -Detail "intercept tools with no command and no path mapping: $($interceptMissing -join ', ')"
+}
+catch {
+    Record-Result -Ok $false -Name "Coverage-GatedToolsHavePath" -Detail "harness error: $($_.Exception.Message)"
+}
+
+# =============================================================================
 # Summary
 # =============================================================================
 Write-Host ""

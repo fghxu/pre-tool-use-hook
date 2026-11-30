@@ -424,6 +424,26 @@ function Test-ConfigSchema {
         throw "Configuration validation failed: 'path_tool_mapping' must be an object"
     }
 
+    # Validate mapping VALUES. A value is a '|'-separated candidate list of
+    # dot-paths, tried left to right (see docs/design-tool-mapping-coverage.md).
+    # A malformed value degrades silently for path tools ("no path" -> allow) and
+    # turns every call into a Fatal for command tools, so reject it at load time.
+    foreach ($mapName in @('tool_name_mapping', 'path_tool_mapping')) {
+        $mapObj = $Config.$mapName
+        if (-not $mapObj) { continue }
+        foreach ($prop in $mapObj.PSObject.Properties) {
+            $val = $prop.Value
+            if ($val -isnot [string] -or [string]::IsNullOrWhiteSpace($val)) {
+                throw "Configuration validation failed: '$mapName.$($prop.Name)' must be a non-empty string"
+            }
+            foreach ($seg in ($val -split '\|')) {
+                if ($seg.Trim().Length -eq 0) {
+                    throw "Configuration validation failed: '$mapName.$($prop.Name)' has an empty candidate segment in '$val'"
+                }
+            }
+        }
+    }
+
     # Default log_file_path to empty string if missing
     if (-not (Get-Member -InputObject $Config -Name 'log_file_path' -MemberType NoteProperty)) {
         $Config | Add-Member -MemberType NoteProperty -Name 'log_file_path' -Value '' -Force
