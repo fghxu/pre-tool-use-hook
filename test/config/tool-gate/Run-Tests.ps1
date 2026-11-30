@@ -505,6 +505,21 @@ try {
         if (-not $c -and -not $p) { $interceptMissing += $t }
     }
     Record-Result -Ok ($interceptMissing.Count -eq 0) -Name "Coverage-InterceptToolsHaveCommand" -Detail "intercept tools with no command and no path mapping: $($interceptMissing -join ', ')"
+
+    # Tools whose payload is a natural-language 'query' only. Verified against
+    # the shipped extension schema (contributes.languageModelTools.inputSchema
+    # in the bundled copilot-chat package.json):
+    #   copilot_createNewWorkspace       -> { query: string }  required
+    #   copilot_createNewJupyterNotebook -> { query: string }  required
+    # A path gate can never fire for these, so listing them as gated (or giving
+    # them a path mapping) is a dead gate that silently allows in normal mode.
+    $queryOnly = @('create_new_workspace', 'create_new_jupyter_notebook')
+    $queryBad = @()
+    foreach ($t in $queryOnly) {
+        if ($t -in @($repoCfg.strictness_gated_tool_name)) { $queryBad += "$t(gated)" }
+        if (Get-MappedToolNameField -ToolName $t -Mapping $repoCfg.path_tool_mapping) { $queryBad += "$t(path-mapped)" }
+    }
+    Record-Result -Ok ($queryBad.Count -eq 0) -Name "Mapping-QueryOnlyToolsNotGated" -Detail "query-only tools wrongly gated/path-mapped: $($queryBad -join ', ')"
 }
 catch {
     Record-Result -Ok $false -Name "Coverage-GatedToolsHavePath" -Detail "harness error: $($_.Exception.Message)"

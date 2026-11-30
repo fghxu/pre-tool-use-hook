@@ -196,8 +196,6 @@
 	"apply_patch",
     "create_file",
     "create_directory",
-    "create_new_workspace",
-    "create_new_jupyter_notebook",
     "edit_files",
 	"replace_string_in_file",
     "multi_replace_string_in_file",
@@ -338,9 +336,7 @@
 	"multi_replace_string_in_file": "tool_input.replacements[*].filePath",
 	"insert_edit_into_file": "tool_input.filePath",
 	"edit_notebook_file": "tool_input.filePath",
-	"create_new_jupyter_notebook": "tool_input.filePath",
-	"create_directory": "tool_input.dirPath",
-	"create_new_workspace": "tool_input.workspacePath"
+	"create_directory": "tool_input.dirPath"
   },
 
 

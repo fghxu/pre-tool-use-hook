@@ -136,6 +136,42 @@ Acceptance:
 --------------------------------------------------------------------------------
 ## 5. Evidence appendix
 
+### 5.1 Authoritative schema source (preferred over any remote branch)
+
+The installed extension ships the ground truth for the running build:
+
+    %LOCALAPPDATA%\Programs\Microsoft VS Code Insiders\<hash>\resources\app\extensions\copilot\package.json
+      -> contributes.languageModelTools[].inputSchema
+
+Verified on `copilot-chat 0.49.2026051504` / VS Code Insiders `39.8.8`:
+
+| Contributed name | ToolName | inputSchema fields | Config mapping | |
+|---|---|---|---|---|
+| `copilot_createFile` | `create_file` | `filePath, content` | `tool_input.filePath` | ok |
+| `copilot_createDirectory` | `create_directory` | `dirPath` | `tool_input.dirPath` | ok |
+| `copilot_replaceString` | `replace_string_in_file` | `filePath, oldString, newString` | `tool_input.filePath` | ok |
+| `copilot_multiReplaceString` | `multi_replace_string_in_file` | `explanation, replacements[].filePath` | `replacements[*].filePath` | ok |
+| `copilot_insertEdit` | `insert_edit_into_file` | `explanation, filePath, code` | `tool_input.filePath` | ok |
+| `copilot_editNotebook` | `edit_notebook_file` | `filePath, cellId, newCode, language, editType` | `tool_input.filePath` | ok |
+| `copilot_applyPatch` | `apply_patch` | `input, explanation` | patch-text scan reads `input` | ok |
+| `copilot_readFile` | `read_file` | `filePath, startLine, endLine` | (ignore) | ok |
+| `copilot_createNewWorkspace` | `create_new_workspace` | **`query`** | was `workspacePath` | **removed** |
+| `copilot_createNewJupyterNotebook` | `create_new_jupyter_notebook` | **`query`** | was `filePath` | **removed** |
+| `copilot_editFiles` | `edit_files` | *(none declared - placeholder)* | patch-text scan | ok |
+
+`Write` / `Edit` / `MultiEdit` are not VS Code tool names; they belong to the
+Claude-compatible family. Their `file_path` / `notebook_path` fields are
+confirmed in the same bundle (`dist/extension.js` maps
+`Edit|MultiEdit|Write -> file_path`, `NotebookEdit -> notebook_path`), while
+recorded Copilot CLI traffic carries `path`. Hence the candidate list.
+
+`create_new_workspace` and `create_new_jupyter_notebook` accept only a
+natural-language `query`, so no path exists to gate. They are now unlisted,
+which resolves to `unknown` -> `ask` and preserves a human decision point for
+a tool that writes files.
+
+### 5.2 Recorded payloads
+
 Command used to build the inventory (read-only):
 
     Get-ChildItem c:\temp\logs\prehook\*.records.jsonl      # last 30 days
