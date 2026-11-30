@@ -185,17 +185,10 @@
 		"github_repo",
 		"run_vscode_command",
 		"run_in_terminal",
-		"runSubagent",
 		"vscode_get_confirmation",
 		"vscode_get_confirmation_with_options",
 		"vscode_get_terminal_confirmation",
-		"create_file",
-		"create_directory",
-		"create_new_workspace",
-		"create_new_jupyter_notebook",
 		"edit_notebook_file",
-		"replace_string_in_file",
-		"multi_replace_string_in_file",
 		"insert_edit_into_file",
 
 		"Bash",
@@ -207,10 +200,23 @@
   
   "_comment_strictness_gated_tool_name": "Tool names gated by tool_name_modifying_strictness (+ global). system_paths is ABSOLUTE: a payload path resolving into system_paths ASKS in EVERY mode (gated AND ignored tools alike). Otherwise: strict => full path policy (editable/CWD allow, foreign ask, unextractable asks); normal/loose => skip (allow) for non-system paths. apply_patch/edit_files paths are extracted best-effort from patch text. Must NOT overlap intercept_tool_name or ignore_tool_name (load-time error). Per-domain strictness never applies: tool gating runs before domain routing.",
   "strictness_gated_tool_name": [
-		"Write",
-		"Edit",
-		"MultiEdit",
-		"NotebookEdit"
+	"apply_patch",
+    "create_file",
+    "create_directory",
+    "create_new_workspace",
+    "create_new_jupyter_notebook",
+    "kill_terminal",
+    "create_and_run_task",
+    "runSubagent",
+    "edit_files",
+	"replace_string_in_file",
+    "multi_replace_string_in_file",
+	"stop_powershell",
+    
+	"Write",
+	"Edit",
+	"MultiEdit",
+	"NotebookEdit"
   ],
   
   
@@ -224,6 +230,24 @@
 		"mcp__mobile__input",
 		"mcp__mobile__system",
 		"mcp__mobile__flow",
+		
+		"explore_subagent",
+		"run_task",
+		"github_text_search",
+		"open_browser_page",
+		"click_element",
+		"screenshot_page",
+		"navigate_page",
+		"read_page",
+		"hover_element",
+		"drag_element",
+		"type_in_page",
+		"handle_dialog",
+		"run_playwright_code",
+		"testFailure",
+		"vscode_reviewPlan",
+		"session_store_sql",
+		"read_powershell",
 
 		"execution_subagent",
 		"get_vscode_api",
@@ -256,10 +280,7 @@
 		"vscode_askQuestions",
 		"switch_agent",
 		"tool_search",
-
 		"mcp__brave-search__brave_web_search",
-
-
 
 		"Explore",
 		"AskUserQuestion",
@@ -284,7 +305,6 @@
 		"WebSearch",
 
 		"ExitPlanMode",
-
 		"TaskStop",
 		"Agent",
 		"ScheduleWakeup"
