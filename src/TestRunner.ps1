@@ -53,6 +53,18 @@ if ($Filter) {
     $testCases = @($testCases | Where-Object { $_.category -like "*$Filter*" })
 }
 
+# Optional per-case runtime pin (Slice 0.5): runtime="pwsh7" or runtime="ps51".
+# Cases pinned to the OTHER runtime are skipped entirely and excluded from Total.
+$currentRuntime = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh7' } else { 'ps51' }
+$runtimeFiltered = @()
+foreach ($tc0 in $testCases) {
+    $pin = ''
+    if ($tc0 -is [System.Xml.XmlElement]) { $pin = $tc0.GetAttribute('runtime').Trim() }
+    if ($pin -and ($pin -ne $currentRuntime)) { continue }
+    $runtimeFiltered += $tc0
+}
+$testCases = @($runtimeFiltered)
+
 $total = $testCases.Count
 $passed = 0
 $failed = 0
@@ -168,11 +180,65 @@ for ($i = 0; $i -lt $total; $i++) {
         $subresultReasonContains = $tc.GetAttribute('subresult-reason-contains').Trim()
     }
 
+    # Optional reason-not-contains assertion (Slice 0.5): fails when the
+    # top-level Reason CONTAINS the substring (e.g. must not mention
+    # "arbitration"). Absent on all pre-existing cases -> unchanged.
+    $reasonNotContains = ""
+    if ($tc -is [System.Xml.XmlElement]) {
+        $reasonNotContains = $tc.GetAttribute('reason-not-contains').Trim()
+    }
+
+    # Optional subresult-count assertion (Slice 0.5): exact number of
+    # SubResults, EXCLUDING redirection-target entries.
+    $subresultCountAttr = ""
+    if ($tc -is [System.Xml.XmlElement]) {
+        $subresultCountAttr = $tc.GetAttribute('subresult-count').Trim()
+    }
+
+    # Optional subresult-no-tier assertion (Slice 0.5): ";"-separated list of
+    # FORBIDDEN tier values; "(empty)" means tier ""/unlabeled. Fails when any
+    # SubResult carries a forbidden tier.
+    $subresultNoTierAttr = ""
+    if ($tc -is [System.Xml.XmlElement]) {
+        $subresultNoTierAttr = $tc.GetAttribute('subresult-no-tier').Trim()
+    }
+
+    # Optional subresult-matched-pattern assertion (Slice 0.5): passes when ANY
+    # SubResult's MatchedPattern contains the substring.
+    $subresultMatchedPatternAttr = ""
+    if ($tc -is [System.Xml.XmlElement]) {
+        $subresultMatchedPatternAttr = $tc.GetAttribute('subresult-matched-pattern').Trim()
+    }
+
     $decisionOk = ($result.Decision -eq $tc.expected)
     $reasonOk   = (-not $reasonContains) -or ("$($result.Reason)" -like "*$reasonContains*")
     $tierOk     = (-not $subresultTier) -or (@($result.SubResults | Where-Object { "$($_.Tier)" -eq $subresultTier }).Count -gt 0)
     $subReasonOk = (-not $subresultReasonContains) -or (@($result.SubResults | Where-Object { "$($_.Reason)" -like "*$subresultReasonContains*" }).Count -gt 0)
-    if ($decisionOk -and $reasonOk -and $tierOk -and $subReasonOk) {
+    $reasonNotOk = (-not $reasonNotContains) -or ("$($result.Reason)" -notlike "*$reasonNotContains*")
+
+    $subCountOk = $true
+    $actualSubCount = -1
+    if ($subresultCountAttr) {
+        $actualSubCount = @($result.SubResults | Where-Object { "$($_.MatchedPattern)" -ne 'redirection-target' }).Count
+        $subCountOk = ($actualSubCount -eq [int]$subresultCountAttr)
+    }
+
+    $noTierOk = $true
+    if ($subresultNoTierAttr) {
+        $forbidden = @($subresultNoTierAttr -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        foreach ($sr in @($result.SubResults)) {
+            $t = "$($sr.Tier)"
+            foreach ($fb in $forbidden) {
+                $isMatch = if ($fb -eq '(empty)') { [string]::IsNullOrEmpty($t) } else { $t -eq $fb }
+                if ($isMatch) { $noTierOk = $false; break }
+            }
+            if (-not $noTierOk) { break }
+        }
+    }
+
+    $matchedPatternOk = (-not $subresultMatchedPatternAttr) -or (@($result.SubResults | Where-Object { "$($_.MatchedPattern)" -like "*$subresultMatchedPatternAttr*" }).Count -gt 0)
+
+    if ($decisionOk -and $reasonOk -and $tierOk -and $subReasonOk -and $reasonNotOk -and $subCountOk -and $noTierOk -and $matchedPatternOk) {
         $passed++
     }
     else {
@@ -202,6 +268,20 @@ for ($i = 0; $i -lt $total; $i++) {
         if ($subresultReasonContains) {
             $reasons = (@($result.SubResults | ForEach-Object { "$($_.Command)=$($_.Reason)" }) -join ', ')
             Write-Host "  SubResult reason must contain: '$subresultReasonContains'  (actual: $reasons)"
+        }
+        if ($reasonNotContains) {
+            Write-Host "  Reason must NOT contain: '$reasonNotContains'"
+        }
+        if ($subresultCountAttr) {
+            Write-Host "  SubResult count (excl. redirection-target) must be: $subresultCountAttr  (actual: $actualSubCount)"
+        }
+        if ($subresultNoTierAttr) {
+            $tiers = (@($result.SubResults | ForEach-Object { "$($_.Command)=$($_.Tier)" }) -join ', ')
+            Write-Host "  No SubResult tier may be in: '$subresultNoTierAttr'  (actual: $tiers)"
+        }
+        if ($subresultMatchedPatternAttr) {
+            $pats = (@($result.SubResults | ForEach-Object { "$($_.Command)=$($_.MatchedPattern)" }) -join ', ')
+            Write-Host "  SubResult MatchedPattern must contain: '$subresultMatchedPatternAttr'  (actual: $pats)"
         }
         Write-Host "  Expected: $($fail.Expected)  Got: $($fail.Got)"
         Write-Host "  Classifier said: $($fail.Reason)"
