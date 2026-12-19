@@ -51,6 +51,716 @@ $script:SplitOperatorRegex = [regex]::new(
 )
 
 # =============================================================================
+# Slice 1a (v6 design): dual-view tokenization constants
+#
+# Unicode quote/dash sets (spec 3.2.2). Built via [char] so this file stays
+# pure 7-bit ASCII (powershell.exe 5.1 mangles UTF-8 punctuation).
+#   single-quote chars: ' U+2018 U+2019 U+201A U+201B
+#   double-quote chars: " U+201C U+201D U+201E
+#   dash chars:         - U+2013 U+2014 U+2015
+# =============================================================================
+
+$script:SmartSingleQuoteChars = [string]::Join('', @([char](0x0027), [char](0x2018), [char](0x2019), [char](0x201A), [char](0x201B)))
+$script:SmartDoubleQuoteChars = [string]::Join('', @([char](0x0022), [char](0x201C), [char](0x201D), [char](0x201E)))
+$script:SmartDashChars        = [string]::Join('', @([char](0x002D), [char](0x2013), [char](0x2014), [char](0x2015)))
+
+$script:SmartQuoteChars       = $script:SmartSingleQuoteChars + $script:SmartDoubleQuoteChars
+
+# Any smart quote OR ASCII backtick anywhere in the text (Step 2 sovereignty
+# veto + tokenizer-divergence flag).
+$script:SmartQuoteOrBacktickRegex = [regex]::new(
+    ('[' + [regex]::Escape($script:SmartQuoteChars) + '`]'), 'Compiled')
+
+# Token consists ONLY of quote chars (smart or ASCII) - Resolver 2.5h veto.
+$script:SmartQuoteOnlyRegex = [regex]::new(
+    ('^[' + [regex]::Escape($script:SmartQuoteChars) + ']+$'), 'Compiled')
+
+# Here-string / here-doc opener veto for Step 2 (spec: trimmed must not start
+# with @' @" or their smart-quote equivalents).
+$script:HereStringOpenerRegex = [regex]::new(
+    ('^@[' + [regex]::Escape($script:SmartQuoteChars) + ']'), 'Compiled')
+
+# -----------------------------------------------------------------------------
+# Frozen 104-entry PowerShell verb set (B11): 100 approved verbs (PS 5.1 UNION
+# 7.4) + pseudo-verbs ForEach, Sort, Tee, Where. Frozen so 5.1/7.x parity is
+# deterministic. Do not regenerate from Get-Verb.
+# -----------------------------------------------------------------------------
+$script:StandardPsVerbs = [System.Collections.Generic.HashSet[string]]::new(
+    [System.StringComparer]::OrdinalIgnoreCase)
+foreach ($v in @(
+    'Add','Approve','Assert','Backup','Block','Build','Checkpoint','Clear','Close','Compare',
+    'Complete','Compress','Confirm','Connect','Convert','ConvertFrom','ConvertTo','Copy','Debug','Deny',
+    'Deploy','Disable','Disconnect','Dismount','Edit','Enable','Enter','Exit','Expand','Export',
+    'Find','Format','Get','Grant','Group','Hide','Import','Initialize','Install','Invoke',
+    'Join','Limit','Lock','Measure','Merge','Mount','Move','New','Open','Optimize',
+    'Out','Ping','Pop','Protect','Publish','Push','Read','Receive','Redo','Register',
+    'Remove','Rename','Repair','Request','Reset','Resize','Resolve','Restart','Restore','Resume',
+    'Revoke','Save','Search','Select','Send','Set','Show','Skip','Split','Start',
+    'Step','Stop','Submit','Suspend','Switch','Sync','Test','Trace','Unblock','Undo',
+    'Uninstall','Unlock','Unprotect','Unpublish','Unregister','Update','Use','Wait','Watch','Write',
+    'ForEach','Sort','Tee','Where')) {
+    [void]$script:StandardPsVerbs.Add($v)
+}
+
+# Alias -> canonical cmdlet map (F9). Used by Test-SafeAst (Slice 1c) and the
+# Step 1 head check via $script:PowerShellOnlyAliases.
+$script:PsAliasCanonical = @{
+    '%'       = 'ForEach-Object'
+    'foreach' = 'ForEach-Object'
+    '?'       = 'Where-Object'
+    'where'   = 'Where-Object'
+    'select'  = 'Select-Object'
+    'sls'     = 'Select-String'
+    'sort'    = 'Sort-Object'
+    'ft'      = 'Format-Table'
+    'fl'      = 'Format-List'
+    'fw'      = 'Format-Wide'
+    'gm'      = 'Get-Member'
+    'measure' = 'Measure-Object'
+    'group'   = 'Group-Object'
+    'echo'    = 'Write-Output'
+    'write'   = 'Write-Output'
+    'oh'      = 'Out-Host'
+    'iex'     = 'Invoke-Expression'
+    'icm'     = 'Invoke-Command'
+}
+
+# Aliases that exist ONLY in PowerShell (never in bash/POSIX userland). A head
+# token in this set routes 'powershell' unconditionally (fail-closed: 'sv'
+# shadows the Linux runit 'sv' tool -> ask).
+$script:PowerShellOnlyAliases = @(
+    'iex','icm','sal','nal','ipmo','saps','spps','sasv','spsv','rv',
+    'sv','nv','clv','irm','iwr','etsn','nsn','%'
+)
+
+# Test-IsPowerShellCmdletName: is a head token a PowerShell cmdlet name?
+#   - PS-only aliases -> $true
+#   - paths / file extensions -> $false (docker-compose.ps, Get-Data.exe, ...)
+#   - Verb-Noun with verb in the frozen 104 set (case-insensitive) -> $true
+#   - PascalCase Verb-Noun (case-sensitive) -> $true (Frobnicate-Widget ->
+#     routes powershell -> unregistered_verb ask, fail-closed)
+function Test-IsPowerShellCmdletName {
+    param([string]$Token)
+    if ([string]::IsNullOrEmpty($Token)) { return $false }
+    if ($script:PowerShellOnlyAliases -contains $Token.ToLowerInvariant()) { return $true }
+    if ($Token -match '[/\\]') { return $false }
+    if ($Token -match '\.[A-Za-z0-9]') { return $false }
+    if ($Token -notmatch '^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9]+$') { return $false }
+    $verbPart = $Token.Split('-')[0]
+    if ($script:StandardPsVerbs.Contains($verbPart)) { return $true }
+    if ($Token -cmatch '^[A-Z][a-z0-9]+-[A-Z][A-Za-z0-9]*$') { return $true }
+    return $false
+}
+
+# -----------------------------------------------------------------------------
+# $script:ConfiguredCliHeads: heads of configured CLI tools (Load-Config
+# publishes the config-derived set; Slice 2 completes the wiring). The
+# fallback below mirrors the fixture known_command_prefixes list so unit tests
+# that never call Load-Config still get CLI sovereignty in Step 2.
+# -----------------------------------------------------------------------------
+$script:ConfiguredCliHeadsFallback = @(
+    'docker','docker-compose','kubectl','helm','terraform','aws','git','python','python3','py',
+    'curl','wget','ssh','ssh-keyscan','scp','pwsh','powershell','cmd','bash','sh','ls',
+    'cat','grep','sed','awk','echo','rm','mv','cp','chmod','icacls','findstr','dir','del','type',
+    'gh','javap','gradlew','adb','command','timeout','xargs','nohup','env','printenv','foreach','wait'
+)
+$script:ConfiguredCliHeads = $null
+
+function Test-CliHeadToken {
+    param([string]$Token)
+    if ([string]::IsNullOrEmpty($Token)) { return $false }
+    $set = $script:ConfiguredCliHeads
+    if (-not $set) { $set = $script:ConfiguredCliHeadsFallback }
+    foreach ($h in $set) {
+        if ($h -and ($Token -ieq $h)) { return $true }
+    }
+    return $false
+}
+
+# -----------------------------------------------------------------------------
+# Per-call caches (D2/D7). Cleared by Reset-ScriptDrilldownState.
+# -----------------------------------------------------------------------------
+$script:DomainCache = @{}
+$script:ViewsCache = @{}
+$script:TokenizerDivergence = $false
+$script:PyAstChecksUsed = 0
+$script:CwdChangedInCall = $false
+
+# Built-in denied execution/config-hijacking env var names (design v6 section 4.4
+# list). ConfigLoader publishes $script:DeniedEnvVarRegex (Slice 1c); until then
+# (and in unit tests without Load-Config) this fallback governs the Step 0
+# "$env:NAME = " strip.
+$script:DeniedEnvVarNamesFallback = [regex]::new(
+    '^(?:PATH|PATHEXT|PSModulePath|PYTHONPATH|PYTHONUSERBASE|PYTHONWARNINGS|LD_PRELOAD|NODE_OPTIONS|GIT_PAGER|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_0|GIT_CONFIG_VALUE_0|GIT_CONFIG_PARAMETERS|HOME|USERPROFILE|APPDATA|KUBECONFIG|AWS_CONFIG_FILE|DOCKER_CONFIG|TF_CLI_CONFIG_FILE|NPM_CONFIG_SCRIPT_SHELL|CURL_HOME|WGETRC)$',
+    [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+
+function Test-DeniedEnvVarName {
+    param([string]$Name)
+    if ([string]::IsNullOrEmpty($Name)) { return $false }
+    if ($script:DeniedEnvVarRegex) {
+        foreach ($rx in $script:DeniedEnvVarRegex) {
+            if ($rx.IsMatch($Name)) { return $true }
+        }
+        return $false
+    }
+    return $script:DeniedEnvVarNamesFallback.IsMatch($Name)
+}
+
+# Prefilter tokens for Test-PowerShellAstStructure (Step 4).
+$script:AstProofPrefilter = @("@'", '@"', '@{', '::', '[', '$', '(', '|', ';', '{')
+
+# Leading command token (design 5.1 Step 1). Stops at end-of-string, whitespace,
+# ( { ' " ; or | so 'Write-Host("x")' yields head 'Write-Host'.
+$script:HeadTokenRegex = [regex]::new('^([A-Za-z][\w-]*|%)(?=$|[\s\(\{''";|])', 'Compiled')
+
+# Memory-scope assignment strip (design 5.1 Step 0). ANCHORED: the LHS of an
+# assignment is not a command, so the RHS decides the domain. Provider-drive
+# forms ($alias:, $function:, ${C:\x}) never match \w+ after the optional scope.
+$script:AssignStripTypeCastRegex = [regex]::new(
+    '^\[[\w.]+\]\s*(\$(?:(?:global|script|local|private|variable):)?\w+)\s*=\s*')
+$script:AssignStripPlainRegex = [regex]::new(
+    '^\$(?:(?:global|script|local|private|variable):)?\w+\s*=\s*')
+$script:AssignStripEnvRegex = [regex]::new(
+    '^\$env:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*')
+
+# =============================================================================
+# Split-BashTopLevel (spec 3.2.2): real bash top-level scanner.
+#
+# Modes: unquoted (\c escapes, # word-start comment), '...' literal,
+# "..." (\" \\ \` \$ escapes), $'...' (\' \\ escapes). Tracks (...) incl.
+# <(...) />(...) whole, standalone { } depth, [[ ]] and (( )) depth (no
+# redirection semantics inside). Heredoc bodies are atomic.
+#
+# Splits on: ; \r?\n && || | |& and NON-LEADING lone & (background). Never
+# splits a command-initial & or . (V4-M1), and never the fd/redirect forms
+# 2>&1 >&2 1>&2 &> &>> <& >&- <&- (V3-R18).
+#
+# Returns array of @{ CommandText; HasStdinSource; StdinText; StdinIsLiteral;
+# IsPipelineSink; PipeIndex }. Sets $script:LastBashSplitLoneAmp /
+# $script:LastBashSplitEscapedQuote for divergence detection.
+# =============================================================================
+
+$script:LastBashSplitLoneAmp = $false
+$script:LastBashSplitEscapedQuote = $false
+
+function Split-BashTopLevel {
+    param([string]$Text)
+
+    $segs = [System.Collections.Generic.List[object]]::new()
+    $script:LastBashSplitLoneAmp = $false
+    $script:LastBashSplitEscapedQuote = $false
+    if ($null -eq $Text) { $Text = '' }
+
+    # Explicit shared state object: helper functions below mutate $st.* so the
+    # main loop and the helpers see the same values (nested functions cannot
+    # mutate the parent function's locals in PowerShell).
+    $st = [PSCustomObject]@{
+        Text             = $Text
+        Buf              = [System.Text.StringBuilder]::new()
+        Mode             = 0    # 0 unquoted, 1 single, 2 double, 3 dollar-single
+        Paren            = 0
+        Brace            = 0
+        DBracket         = 0
+        Arith            = 0
+        PipeIdx          = 0
+        WordStart        = $true
+        LastNonWs        = ''
+        SegHasStdin      = $false
+        SegStdinText     = $null
+        SegStdinLiteral  = $false
+        PendingHeredocs  = [System.Collections.Generic.List[object]]::new()
+        HeredocOwner     = $null
+    }
+
+    $singleChars = $script:SmartSingleQuoteChars
+    $doubleChars = $script:SmartDoubleQuoteChars
+
+    # Flush the current buffer as one segment. $IsPipe = the terminator was |.
+    $flush = {
+        param($IsPipe)
+        $t = $st.Buf.ToString().Trim()
+        # Pipeline stages with idx >= 1 inherit stdin from the previous stage.
+        $isSink = [bool]($st.PipeIdx -ge 1)
+        if ($isSink) { $st.SegHasStdin = $true }
+        if ($t -or $st.SegHasStdin) {
+            [void]$segs.Add([PSCustomObject]@{
+                CommandText    = $t
+                HasStdinSource = $st.SegHasStdin
+                StdinText      = $st.SegStdinText
+                StdinIsLiteral = $st.SegStdinLiteral
+                IsPipelineSink = $isSink
+                PipeIndex      = $st.PipeIdx
+            })
+        }
+        [void]$st.Buf.Clear()
+        # NOTE: PendingHeredocs deliberately survives a flush. In bash the body
+        # starts after the newline that ends the introducing LINE, so heredocs
+        # introduced by any command on the line (including ones separated by
+        # &&, ||, ; or |) are all consumed at that newline.
+        $st.SegHasStdin = $false
+        $st.SegStdinText = $null
+        $st.SegStdinLiteral = $false
+        if ($IsPipe) { $st.PipeIdx++ } else { $st.PipeIdx = 0 }
+        $st.WordStart = $true
+        $st.LastNonWs = ''
+    }
+
+    # Consume heredoc bodies sequentially starting just after the newline that
+    # ended the introducing line. Returns the new scan index (position of the
+    # newline AFTER the last consumed body line, or EOF). Terminator not found
+    # -> Text stays $null (fail-closed: StdinText unknown).
+    $readHeredocs = {
+        param([int]$StartIndex)
+        $pos = $StartIndex + 1
+        $len2 = $st.Text.Length
+        foreach ($hd in $st.PendingHeredocs) {
+            $body = [System.Text.StringBuilder]::new()
+            $found = $false
+            while ($pos -lt $len2) {
+                $eol = $st.Text.IndexOf("`n", $pos)
+                if ($eol -lt 0) { $eol = $len2 }
+                $line = $st.Text.Substring($pos, $eol - $pos) -replace '\r$', ''
+                $cmp = $line
+                if ($hd.Dash) { $cmp = $cmp.TrimStart("`t") }
+                if ($cmp -eq $hd.Tag) {
+                    $found = $true
+                    $pos = $eol + 1
+                    break
+                }
+                [void]$body.Append($line)
+                if ($eol -lt $len2) { [void]$body.Append("`n"); $pos = $eol + 1 } else { $pos = $len2 }
+            }
+            $hd.Found = $found
+            if ($found) { $hd.Text = $body.ToString() }
+        }
+        foreach ($hd in $st.PendingHeredocs) {
+            if ($hd.Owner -lt $segs.Count) {
+                $owner = $segs[$hd.Owner]
+                $owner.HasStdinSource = $true
+                if ($hd.Found) {
+                    if ($null -eq $owner.StdinText) {
+                        $owner.StdinText = $hd.Text
+                        $owner.StdinIsLiteral = [bool]$hd.Quoted
+                    } else {
+                        $owner.StdinText = $owner.StdinText + "`n" + $hd.Text
+                    }
+                }
+            }
+        }
+        [void]$st.PendingHeredocs.Clear()
+        return $pos
+    }
+
+    $i = 0
+    $len = $Text.Length
+    while ($i -lt $len) {
+        $ch = $Text[$i]
+
+        if ($st.Mode -eq 1) {
+            [void]$st.Buf.Append($ch)
+            if ($singleChars.IndexOf($ch) -ge 0) { $st.Mode = 0; $st.WordStart = $false; $st.LastNonWs = $ch }
+            $i++
+            continue
+        }
+        if ($st.Mode -eq 3) {
+            if ($ch -eq '\' -and ($i + 1) -lt $len) {
+                [void]$st.Buf.Append($ch); [void]$st.Buf.Append($Text[$i + 1]); $i += 2; continue
+            }
+            [void]$st.Buf.Append($ch)
+            if ($ch -eq "'") { $st.Mode = 0 }
+            $i++
+            continue
+        }
+        if ($st.Mode -eq 2) {
+            if ($ch -eq '\' -and ($i + 1) -lt $len) {
+                $nx = $Text[$i + 1]
+                if ($nx -eq '"' -or $nx -eq '\' -or $nx -eq '`' -or $nx -eq '$') {
+                    [void]$st.Buf.Append($ch); [void]$st.Buf.Append($nx); $i += 2; continue
+                }
+            }
+            [void]$st.Buf.Append($ch)
+            if ($doubleChars.IndexOf($ch) -ge 0) { $st.Mode = 0; $st.WordStart = $false; $st.LastNonWs = $ch }
+            $i++
+            continue
+        }
+
+        # ---- unquoted mode ----
+        if ($ch -eq '\') {
+            if (($i + 1) -lt $len) {
+                $nx = $Text[$i + 1]
+                if ($singleChars.IndexOf($nx) -ge 0 -or $doubleChars.IndexOf($nx) -ge 0) {
+                    $script:LastBashSplitEscapedQuote = $true
+                }
+                [void]$st.Buf.Append($ch); [void]$st.Buf.Append($nx)
+                $st.LastNonWs = $nx; $st.WordStart = $false
+                $i += 2
+            } else {
+                [void]$st.Buf.Append($ch); $i++
+            }
+            continue
+        }
+
+        if ($singleChars.IndexOf($ch) -ge 0) { $st.Mode = 1; [void]$st.Buf.Append($ch); $st.WordStart = $false; $i++; continue }
+        if ($doubleChars.IndexOf($ch) -ge 0) { $st.Mode = 2; [void]$st.Buf.Append($ch); $st.WordStart = $false; $i++; continue }
+
+        if ($ch -eq '$' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq "'") {
+            $st.Mode = 3; [void]$st.Buf.Append($ch); [void]$st.Buf.Append($Text[$i + 1]); $st.WordStart = $false; $i += 2; continue
+        }
+
+        if ($ch -eq '#' -and $st.WordStart) {
+            while ($i -lt $len -and $Text[$i] -ne "`n") { $i++ }
+            continue
+        }
+
+        $atTop = ($st.Paren -eq 0 -and $st.Brace -eq 0 -and $st.DBracket -eq 0 -and $st.Arith -eq 0)
+
+        # [[ ]] and (( )) grouping (word-start only)
+        if ($atTop -and $ch -eq '[' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '[' -and $st.WordStart) {
+            $st.DBracket++; [void]$st.Buf.Append('[['); $st.LastNonWs = '['; $st.WordStart = $false; $i += 2; continue
+        }
+        if ($st.DBracket -gt 0 -and $ch -eq ']' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq ']') {
+            $st.DBracket--; [void]$st.Buf.Append(']]'); $st.LastNonWs = ']'; $st.WordStart = $false; $i += 2; continue
+        }
+        if ($atTop -and $ch -eq '(' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '(' -and $st.WordStart) {
+            $st.Arith++; [void]$st.Buf.Append('(('); $st.LastNonWs = '('; $st.WordStart = $false; $i += 2; continue
+        }
+        if ($st.Arith -gt 0 -and $ch -eq ')' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq ')') {
+            $st.Arith--; [void]$st.Buf.Append('))'); $st.LastNonWs = ')'; $st.WordStart = $false; $i += 2; continue
+        }
+
+        if ($ch -eq '(') { $st.Paren++; [void]$st.Buf.Append($ch); $st.LastNonWs = '('; $st.WordStart = $true; $i++; continue }
+        if ($ch -eq ')') { if ($st.Paren -gt 0) { $st.Paren-- }; [void]$st.Buf.Append($ch); $st.LastNonWs = ')'; $st.WordStart = $false; $i++; continue }
+
+        if ($atTop -and $ch -eq '{' -and $st.WordStart -and (($i + 1) -ge $len -or $Text[$i + 1] -match '[\s]')) {
+            $st.Brace++; [void]$st.Buf.Append($ch); $st.LastNonWs = '{'; $st.WordStart = $true; $i++; continue
+        }
+        if ($st.Brace -gt 0 -and $ch -eq '}' -and $st.WordStart) {
+            $st.Brace--; [void]$st.Buf.Append($ch); $st.LastNonWs = '}'; $st.WordStart = $false; $i++; continue
+        }
+
+        if ($atTop) {
+            # newline separator
+            if ($ch -eq "`r") {
+                if (($i + 1) -lt $len -and $Text[$i + 1] -eq "`n") { $i++ }
+                & $flush $false
+                if ($st.PendingHeredocs.Count -gt 0) {
+                    $i = & $readHeredocs $i
+                }
+                $i++
+                continue
+            }
+            if ($ch -eq "`n") {
+                & $flush $false
+                if ($st.PendingHeredocs.Count -gt 0) {
+                    $i = & $readHeredocs $i
+                }
+                $i++
+                continue
+            }
+            # && || |& |
+            if ($ch -eq '&' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '&') {
+                & $flush $false; $i += 2; continue
+            }
+            if ($ch -eq '|' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '|') {
+                & $flush $false; $i += 2; continue
+            }
+            if ($ch -eq '|' -and ($i + 1) -lt $len -and $Text[$i + 1] -eq '&') {
+                & $flush $true; $i += 2; continue
+            }
+            if ($ch -eq '|') { & $flush $true; $i++; continue }
+            # lone & (background) - non-leading only, never fd/redirect forms
+            if ($ch -eq '&') {
+                $isSep = $true
+                if ($st.LastNonWs -eq '' -or $st.LastNonWs -eq '<' -or $st.LastNonWs -eq '>' -or $st.LastNonWs -eq '&') { $isSep = $false }
+                if ($isSep -and ($i + 1) -lt $len -and ($Text[$i + 1] -eq '>' -or $Text[$i + 1] -eq '&')) { $isSep = $false }
+                if ($isSep) {
+                    $script:LastBashSplitLoneAmp = $true
+                    & $flush $false
+                    $i++
+                    continue
+                }
+                [void]$st.Buf.Append($ch); $st.LastNonWs = '&'; $st.WordStart = $false; $i++; continue
+            }
+            # ; (case terminators ;; ;& ;;& stay atomic)
+            if ($ch -eq ';') {
+                if (($i + 1) -lt $len -and ($Text[$i + 1] -eq ';' -or $Text[$i + 1] -eq '&')) {
+                    [void]$st.Buf.Append($ch); [void]$st.Buf.Append($Text[$i + 1])
+                    $st.LastNonWs = $Text[$i + 1]; $st.WordStart = $false; $i += 2; continue
+                }
+                & $flush $false; $i++; continue
+            }
+            # heredoc / here-string / input redirect (only outside parens etc.)
+            if ($ch -eq '<') {
+                if (($i + 1) -lt $len -and $Text[$i + 1] -eq '<') {
+                    if (($i + 2) -lt $len -and $Text[$i + 2] -eq '<') {
+                        # <<< here-string: record + strip the span (incl. fd prefix digit)
+                        $spanStart = $st.Buf.Length
+                        if ($spanStart -gt 0 -and $st.Buf[$spanStart - 1] -match '^\d$') { $spanStart-- }
+                        $j = $i + 3
+                        while ($j -lt $len -and $Text[$j] -match '[\s]') { $j++ }
+                        $wordStartIdx = $j
+                        $lit = $false
+                        $word = ''
+                        if ($j -lt $len) {
+                            $qc = $Text[$j]
+                            if ($singleChars.IndexOf($qc) -ge 0 -and $qc -eq "'") {
+                                $j++
+                                while ($j -lt $len -and $Text[$j] -ne "'") { $word += $Text[$j]; $j++ }
+                                if ($j -lt $len) { $j++ }
+                                $lit = $true
+                            }
+                            elseif ($doubleChars.IndexOf($qc) -ge 0 -and $qc -eq '"') {
+                                $j++; $dq = ''
+                                while ($j -lt $len -and $Text[$j] -ne '"') { $dq += $Text[$j]; $j++ }
+                                if ($j -lt $len) { $j++ }
+                                $word = $dq
+                                $lit = (-not ($dq -match '[$`\\!]'))
+                            }
+                            else {
+                                while ($j -lt $len -and $Text[$j] -notmatch '[\s]') { $word += $Text[$j]; $j++ }
+                                $lit = (-not ($word -match '[$`\\]'))
+                            }
+                        }
+                        if ($wordStartIdx -gt 0 -or $word -ne '') {
+                            $st.SegHasStdin = $true
+                            $st.SegStdinText = $word
+                            $st.SegStdinLiteral = $lit
+                            $kept = $st.Buf.ToString().Substring(0, [Math]::Min($spanStart, $st.Buf.Length))
+                            [void]$st.Buf.Clear(); [void]$st.Buf.Append($kept)
+                            $st.LastNonWs = ''
+                            if (-not $kept -or $kept -match '\s$') { $st.WordStart = $true }
+                        }
+                        $i = $j
+                        continue
+                    }
+                    # << or <<- heredoc marker: record, keep the full marker span
+                    # in the segment text (the body itself is consumed at the
+                    # introducing line's newline and never enters CommandText).
+                    $j = $i + 2
+                    $dash = $false
+                    if ($j -lt $len -and $Text[$j] -eq '-') { $dash = $true; $j++ }
+                    while ($j -lt $len -and $Text[$j] -match '[\s]') { $j++ }
+                    $tag = ''
+                    $tagQuoted = $false
+                    if ($j -lt $len) {
+                        $qc = $Text[$j]
+                        if ($qc -eq "'" -or $qc -eq '"') {
+                            $tagQuoted = $true
+                            $j++
+                            while ($j -lt $len -and $Text[$j] -ne $qc) { $tag += $Text[$j]; $j++ }
+                            if ($j -lt $len) { $j++ }
+                        }
+                        else {
+                            while ($j -lt $len -and $Text[$j] -notmatch '[\s|&;<>()]') { $tag += $Text[$j]; $j++ }
+                        }
+                    }
+                    if ($tag) {
+                        # Owner = index the introducing command will get when flushed.
+                        [void]$st.PendingHeredocs.Add(@{
+                            Tag     = $tag
+                            Dash    = $dash
+                            Quoted  = $tagQuoted
+                            Text    = $null
+                            Found   = $false
+                            Owner   = $segs.Count
+                        })
+                        $st.SegHasStdin = $true
+                        [void]$st.Buf.Append($Text.Substring($i, $j - $i))
+                        $st.LastNonWs = ' '; $st.WordStart = $true
+                        $i = $j
+                        continue
+                    }
+                    [void]$st.Buf.Append($ch); $st.LastNonWs = '<'; $st.WordStart = $true; $i++
+                    continue
+                }
+                if (($i + 1) -lt $len -and $Text[$i + 1] -eq '&' -and ($i + 2) -lt $len -and $Text[$i + 2] -match '[0-9-]') {
+                    # 0?<&[0-9-]+ input fd duplication: record + strip span
+                    $spanStart = $st.Buf.Length
+                    if ($spanStart -gt 0 -and $st.Buf[$spanStart - 1] -match '^\d$') { $spanStart-- }
+                    $st.SegHasStdin = $true
+                    $st.SegStdinLiteral = $false
+                    $st.SegStdinText = $null
+                    $kept = $st.Buf.ToString().Substring(0, [Math]::Min($spanStart, $st.Buf.Length))
+                    [void]$st.Buf.Clear(); [void]$st.Buf.Append($kept)
+                    $st.LastNonWs = ''
+                    $j = $i + 2
+                    while ($j -lt $len -and $Text[$j] -match '[0-9-]') { $j++ }
+                    $i = $j
+                    continue
+                }
+                if (($i + 1) -lt $len -and $Text[$i + 1] -ne '<' -and $Text[$i + 1] -ne '>' -and $Text[$i + 1] -ne '&' -and $Text[$i + 1] -ne '(') {
+                    # 0?<file input redirect: record + strip span
+                    $spanStart = $st.Buf.Length
+                    if ($spanStart -gt 0 -and $st.Buf[$spanStart - 1] -match '^\d$') { $spanStart-- }
+                    $st.SegHasStdin = $true
+                    $st.SegStdinLiteral = $false
+                    $st.SegStdinText = $null
+                    $kept = $st.Buf.ToString().Substring(0, [Math]::Min($spanStart, $st.Buf.Length))
+                    [void]$st.Buf.Clear(); [void]$st.Buf.Append($kept)
+                    $st.LastNonWs = ''
+                    $j = $i + 1
+                    while ($j -lt $len -and $Text[$j] -match '[\s]') { $j++ }
+                    while ($j -lt $len -and $Text[$j] -notmatch '[\s|&;()]') { $j++ }
+                    $i = $j
+                    continue
+                }
+                # <( <& <> etc: keep
+                [void]$st.Buf.Append($ch); $st.LastNonWs = '<'; $st.WordStart = $true; $i++; continue
+            }
+        }
+
+        [void]$st.Buf.Append($ch)
+        if ($ch -match '\S') { $st.LastNonWs = $ch }
+        $st.WordStart = ($ch -match '[\s;|&(<{]')
+        $i++
+    }
+
+    & $flush $false
+
+    return $segs.ToArray()
+}
+
+# Test-PairedBashBackticks: two or more unescaped ASCII backticks outside
+# single quotes (paired bash command substitution). Unpaired PS escape
+# backticks ("a`tb") never qualify (V3-R3).
+function Test-PairedBashBackticks {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $false }
+    $inS = $false
+    $count = 0
+    $i = 0
+    while ($i -lt $Text.Length) {
+        $ch = $Text[$i]
+        if ($inS) {
+            if ($ch -eq "'") { $inS = $false }
+            $i++
+            continue
+        }
+        if ($ch -eq "'") { $inS = $true; $i++; continue }
+        if ($ch -eq '\' -and ($i + 1) -lt $Text.Length) { $i += 2; continue }
+        if ($ch -eq '`') { $count++; if ($count -ge 2) { return $true } }
+        $i++
+    }
+    return $false
+}
+
+# =============================================================================
+# Get-CommandViews (spec 3.2.2): memoized dual view of a command string.
+# Sets $script:TokenizerDivergence when the bash/PS views visibly diverge
+# (smart quotes / backticks / lone-& / bash \' escapes).
+# =============================================================================
+function Get-CommandViews {
+    param([string]$Command)
+    if ($null -eq $script:ViewsCache) { $script:ViewsCache = @{} }
+    if ($script:ViewsCache.ContainsKey($Command)) {
+        $cv = $script:ViewsCache[$Command]
+        # Sticky divergence flag must be re-raised on cache hits too: the
+        # LastBashSplit* globals belong to the LAST tokenizer run, so a cached
+        # view would otherwise report stale flags.
+        if ($cv.HasSmartQuotesOrBacktick -or $cv.LoneAmpSplit -or $cv.BashEscapedQuoteDivergence) {
+            $script:TokenizerDivergence = $true
+        }
+        return $cv
+    }
+
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Command, [ref]$tokens, [ref]$errors)
+    $psOk = ($null -ne $errors -and $errors.Count -eq 0)
+
+    $stmts = @()
+    if ($ast -is [System.Management.Automation.Language.ScriptBlockAst]) {
+        # ScriptBlockAst exposes top-level statements via EndBlock (no direct .Statements).
+        $stmts = @($ast.EndBlock.Statements)
+    }
+    $cmdAsts = @($ast.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst]
+    }, $true))
+
+    $bash = @(Split-BashTopLevel -Text $Command)
+    $loneAmp = $script:LastBashSplitLoneAmp
+    $escQ = $script:LastBashSplitEscapedQuote
+    $hasSmart = [bool]($Command -match $script:SmartQuoteOrBacktickRegex)
+    $paired = Test-PairedBashBackticks -Text $Command
+
+    $v = [PSCustomObject]@{
+        PsOk                          = [bool]$psOk
+        PsStatements                  = $stmts
+        PsCommandAsts                 = $cmdAsts
+        BashSegments                  = $bash
+        HasPairedBashBackticks        = [bool]$paired
+        HasSmartQuotesOrBacktick      = $hasSmart
+        LoneAmpSplit                  = [bool]$loneAmp
+        BashEscapedQuoteDivergence    = [bool]$escQ
+    }
+    if ($hasSmart -or $loneAmp -or $escQ) { $script:TokenizerDivergence = $true }
+    $script:ViewsCache[$Command] = $v
+    return $v
+}
+
+# Test-PowerShellAstStructure (Step 4): prefilter + PsOk + positive AST proof.
+function Test-PowerShellAstStructure {
+    param([string]$Text, $Views)
+
+    # Generic type-cast assignment ('[List[string]]$x = git status') gets NO
+    # positive PowerShell proof: the Step 0 type-cast strip only handles
+    # non-generic casts, so the statement keeps its embedded external command
+    # and must stay fail-closed (route 'linux' -> whole statement unknown ->
+    # ask). A leading '[' immediately followed (after the type name) by
+    # another '[' is the generic form; '[byte[]]' style casts never lead.
+    if ($Text -match '^\s*\[[^\]]*\[') { return $false }
+
+    $pf = $false
+    foreach ($tok in $script:AstProofPrefilter) {
+        if ($Text.Contains($tok)) { $pf = $true; break }
+    }
+    if (-not $pf -and $Text -notmatch '\b(if|foreach|for|while|do|try|switch|throw|trap|function|return|exit)\b') {
+        return $false
+    }
+    if (-not $Views.PsOk) { return $false }
+    if ($Views.PsStatements.Count -eq 0) { return $false }
+
+    $proof = $Views.PsStatements | ForEach-Object {
+        $_.FindAll({
+            param($n)
+            switch ($n.GetType().Name) {
+                'IfStatementAst' { return $true }
+                'ForEachStatementAst' { return $true }
+                'ForStatementAst' { return $true }
+                'WhileStatementAst' { return $true }
+                'DoWhileStatementAst' { return $true }
+                'DoUntilStatementAst' { return $true }
+                'TryStatementAst' { return $true }
+                'SwitchStatementAst' { return $true }
+                'TrapStatementAst' { return $true }
+                'ThrowStatementAst' { return $true }
+                'FunctionDefinitionAst' { return $true }
+                'HashtableAst' { return $true }
+                'ConvertExpressionAst' { return $true }
+                'InvokeMemberExpressionAst' { return $true }
+                'AssignmentStatementAst' { return $true }
+                'MemberExpressionAst' {
+                    return ($n.Expression -is [System.Management.Automation.Language.TypeExpressionAst])
+                }
+                'StringConstantExpressionAst' {
+                    $sct = "$($n.StringConstantType)"
+                    return ($sct -eq 'SingleQuotedHereString' -or $sct -eq 'DoubleQuotedHereString')
+                }
+                'CommandAst' {
+                    if ($n.CommandElements.Count -eq 0) { return $false }
+                    $headTxt = $n.CommandElements[0].Extent.Text
+                    return (Test-IsPowerShellCmdletName -Token $headTxt)
+                }
+            }
+            return $false
+        }, $true)
+    } | Where-Object { $null -ne $_ }
+
+    return [bool]($proof | Select-Object -First 1)
+}
+
+# =============================================================================
 # Script drilldown (2026-09-20): registry, dispatcher, per-call state
 #
 # When the agent runs `pwsh -File <script>.ps1`, the hook opens the file,
@@ -122,6 +832,13 @@ function Reset-ScriptDrilldownState {
     # TestRunner -Cwd rewrites $config._cwd AFTER Load-Config returns, so the
     # engine must see the CURRENT _cwd, not the one captured at load time.
     $script:DrilldownVisited = @{}
+    # Slice 1a per-call caches (D2/D7): domain/view memoization, tokenizer
+    # divergence flag, inline-Python budget and the cd-taint marker.
+    $script:DomainCache = @{}
+    $script:ViewsCache = @{}
+    $script:TokenizerDivergence = $false
+    $script:PyAstChecksUsed = 0
+    $script:CwdChangedInCall = $false
     $gate = $script:ScriptDrilldown
     if ($gate -and $gate.Config) {
         $gate.Cwd = "$($gate.Config._cwd)"
@@ -164,96 +881,182 @@ function Get-CommandDomain {
         return 'linux'
     }
 
+    if (-not $script:DomainCache) { $script:DomainCache = @{} }
+    if ($script:DomainCache.ContainsKey($trimmed)) {
+        return $script:DomainCache[$trimmed]
+    }
+
+    $domain = Get-CommandDomainCore -Trimmed $trimmed
+    $script:DomainCache[$trimmed] = $domain
+    return $domain
+}
+
+# First-token file-extension veto (design v6 section 5.1 Steps 2/5, DOM-06/08):
+# a leading token carrying a NON-executable file extension ('docker-compose.ps',
+# 'restore-copilot-chat.ps1', 'C:\temp\tool.ps1') is a FILE NAME, not a CLI
+# head, so the KnownBinaryPrefixes / DosMarkerRegex / ConfiguredCliHeads checks
+# must not fire on it ('^docker\b' would otherwise prefix-match
+# 'docker-compose.ps'). .exe/.com/.bat/.cmd stay executable-shaped so the
+# long-standing 'pwsh.exe -Command ...' / 'icacls.exe ...' routing is kept.
+function Test-FileExtensionHeadToken {
+    param([string]$Trimmed)
+    if ($Trimmed -match '^(\S+)') {
+        $tok = $Matches[1]
+        if ($tok -match '\.[A-Za-z][A-Za-z0-9]*$' -and $tok -notmatch '(?i)\.(exe|com|bat|cmd)$') {
+            return $true
+        }
+    }
+    return $false
+}
+
+# Get-CommandDomainCore: the v6 detection ladder (design section 5.1).
+# Get-CommandDomain memoizes around it; recursion re-enters the memoized
+# wrapper so chained strips hit the cache.
+function Get-CommandDomainCore {
+    param(
+        [string]$Trimmed
+    )
+
     # -------------------------------------------------
-    # Step 0: PowerShell variable assignment strip
-    #   "$creds = aws sts get-caller-identity" → "aws sts get-caller-identity"
-    #   "$x = git status" → "git status"
-    #   "[xml]$cfg = Invoke-RestMethod ..." → "Invoke-RestMethod ..." (type-cast)
-    #   Strips the first [type]$var = / $var = prefix, then re-detects domain
-    #   from remainder. The LHS of an assignment is not a command; the RHS
-    #   decides the domain (so "[int]$x = git status" routes to git, exactly
-    #   like "$x = git status"). Safe against comparison operators (-eq, -ne,
-    #   -lt) because they start with '-', not '$'. Chained assignments
-    #   ($a = $b = cmd) are handled by recursion. The type-cast form is
-    #   anchored at ^ and requires "$var =" immediately after the closing ],
-    #   so a bash "[token]" (test builtin / [[ ... ]]) can never match;
-    #   generic casts ([List[string]]$x) do not match and stay fail-closed.
+    # Step 0: Memory-scope variable assignment strip (B4, V2-M3)
+    #   "$creds = aws sts get-caller-identity" -> "aws sts get-caller-identity"
+    #   "[xml]$cfg = Invoke-RestMethod ..."    -> "Invoke-RestMethod ..."
+    #   "$env:FOO = x; git status"             -> "git status" (FOO not denied)
+    # ANCHORED only (the old unanchored mid-string strip is retired; a '$var ='
+    # anywhere else is caught by the Step 4 AssignmentStatementAst proof). The
+    # LHS of an assignment is not a command; the RHS decides the domain.
+    # Chained assignments ($a = $b = cmd) recurse. Provider-drive forms
+    # ($alias:ls = ..., $function:x = ..., ${C:\x} = ...) never match the
+    # memory-scope regexes and are never stripped. '$env:NAME =' is stripped
+    # ONLY when NAME is not a denied execution-hijacking variable, so
+    # '$env:PATH = ...' stays fail-closed (it routes 'powershell' via the
+    # Step 4 assignment proof and later hits the env-write gate in 1c).
     # -------------------------------------------------
-    if ($trimmed -match '^\[[\w.]+\]\s*\$[\w:]+\s*=\s*') {
-        $stripped = [regex]::Replace($trimmed, '^\[[\w.]+\]\s*\$[\w:]+\s*=\s*', '', 1)
-        if ($stripped -and $stripped -ne $trimmed) {
+    if ($Trimmed -match $script:AssignStripTypeCastRegex) {
+        $stripped = $script:AssignStripTypeCastRegex.Replace($Trimmed, '', 1)
+        if ($stripped -and $stripped.Trim() -ne $Trimmed) {
             return Get-CommandDomain -Command $stripped
         }
     }
-    if ($trimmed -match '\$[\w:]+\s*=\s*') {
-        $stripped = [regex]::Replace($trimmed, '\$[\w:]+\s*=\s*', '', 1)
-        if ($stripped -and $stripped -ne $trimmed) {
+    if ($Trimmed -match $script:AssignStripEnvRegex) {
+        $envName = $Matches[1]
+        if (-not (Test-DeniedEnvVarName -Name $envName)) {
+            $stripped = $script:AssignStripEnvRegex.Replace($Trimmed, '', 1)
+            if ($stripped -and $stripped.Trim() -ne $Trimmed) {
+                return Get-CommandDomain -Command $stripped
+            }
+        }
+    }
+    if ($Trimmed -match $script:AssignStripPlainRegex) {
+        $stripped = $script:AssignStripPlainRegex.Replace($Trimmed, '', 1)
+        if ($stripped -and $stripped.Trim() -ne $Trimmed) {
             return Get-CommandDomain -Command $stripped
         }
     }
 
     # -------------------------------------------------
-    # 1. PowerShell markers (strongest signal)
+    # Step 1: Leading PowerShell cmdlet or PS-only alias (B11, M2, V2-M5)
+    #   Head token stops at end-of-string, whitespace, ( { ' " ; or | so
+    #   'Write-Host("hi")' and 'Get-Date;Get-Location' yield their heads.
+    #   Case-insensitive Verb-Noun against the frozen 104-verb set, PS-only
+    #   aliases, or case-sensitive PascalCase (Frobnicate-Widget routes
+    #   'powershell' -> unregistered_verb ask, fail-closed). Paths and file
+    #   extensions are rejected (Get-Data.exe, restore-copilot-chat.ps1).
     # -------------------------------------------------
-
-    # Check for Verb-Noun pattern (e.g., Get-ChildItem, Remove-Item).
-    # PowerShell cmdlet names are CASE-INSENSITIVE, so 'format-table' /
-    # 'convertfrom-json' typed lowercase are still PowerShell. The regex uses
-    # the ExplicitCapture + IgnoreCase options (case-insensitive) so lowercase
-    # Verb-Noun cmdlets are not mis-routed to the linux domain (2026-08-03 user
-    # report: 'format-table -autosize' / 'convertfrom-json' fell to linux and
-    # resolved as generic 'unknown command').
-    if ($script:VerbNounRegex.IsMatch($trimmed)) {
+    $headMatch = $script:HeadTokenRegex.Match($Trimmed)
+    $headToken = $null
+    if ($headMatch.Success) { $headToken = $headMatch.Groups[1].Value }
+    if ($headToken -and (Test-IsPowerShellCmdletName -Token $headToken)) {
         return 'powershell'
     }
 
-    # Check for $_, $PSItem, | ForEach-Object, | Where-Object, @(), ${}
-    # NOTE: a stray $_ in a KNOWN BINARY command's arguments must NOT override
-    # the leading binary (2026-08-03 user report: 'aws ... --arn $_' was
-    # hijacked into the PowerShell domain, hiding the aws 'describe-' read-only
-    # prefix). Known binaries (aws/git/docker/kubectl/terraform/helm) are
-    # routed by their HEAD token first; $_ inside their args is just data.
-    # NOTE: $( is deliberately excluded — it is valid in both Bash (command
-    # substitution) and PowerShell (subexpression). Treating it as a
-    # PowerShell-only marker causes false positives for awk '{print $(NF-3)}'
-    # and heredocs containing $(hostname) / $(uptime -p).
-    # NOTE: ${ is also excluded — bash uses ${var} for parameter expansion
-    # which is NOT a PowerShell-only pattern. False positive example:
-    # echo "Waiting... (${elapsed}s/${timeout}s)".
+    # Dual views (memoized per call).
+    $views = Get-CommandViews -Command $Trimmed
+
+    # -------------------------------------------------
+    # Step 2: Dual-view single-command CLI and DOS sovereignty (V3-B1, V4-M1)
+    #   Applies ONLY when both views agree there is exactly ONE command:
+    #   - not a here-string opener (@' @" incl. smart-quote forms)
+    #   - no smart-quote/backtick divergence anywhere (fail-closed: the two
+    #     tokenizers visibly disagree, so no domain may be claimed early)
+    #   - Bash view: exactly 1 top-level segment (Split-BashTopLevel honors
+    #     bash \' $'...' quoting and non-leading lone &, and never splits a
+    #     command-initial PS & or . call operator)
+    #   - PS view: parse error, OR exactly 1 statement that is a single-element
+    #     NON-background PipelineAst
+    #   On match: KnownBinaryPrefixes -> DosMarkerRegex -> ConfiguredCliHeads.
+    #   NO match falls through to Steps 3-5 (Step 5 provides the 'linux'
+    #   fallback), so '(Get-Date).Year' still reaches the Step 4 AST proof.
+    #   The file-extension veto keeps 'docker-compose.ps' out of the 'docker'
+    #   domain (it must reach the generic 'unknown command' ask).
+    # -------------------------------------------------
+    $gateActive = $true
+    if ($Trimmed -match $script:HereStringOpenerRegex) { $gateActive = $false }
+    if ($views.HasSmartQuotesOrBacktick) { $gateActive = $false }
+    if (@($views.BashSegments).Count -ne 1) { $gateActive = $false }
+    if ($views.PsOk) {
+        $topStmts = @($views.PsStatements)
+        $singlePipe = ($topStmts.Count -eq 1 -and
+                       $topStmts[0] -is [System.Management.Automation.Language.PipelineAst] -and
+                       @($topStmts[0].PipelineElements).Count -eq 1 -and
+                       -not $topStmts[0].Background)
+        if (-not $singlePipe) { $gateActive = $false }
+    }
+    $extVeto = Test-FileExtensionHeadToken -Trimmed $Trimmed
+    if ($gateActive -and -not $extVeto) {
+        foreach ($prefix in $script:KnownBinaryPrefixes) {
+            if ($Trimmed -match $prefix.Pattern) { return $prefix.Domain }
+        }
+        if ($script:DosMarkerRegex.IsMatch($Trimmed)) { return 'dos_cmd' }
+        if ($headToken -and (Test-CliHeadToken -Token $headToken)) { return 'linux' }
+    }
+
+    # -------------------------------------------------
+    # Step 3: Fast PowerShell markers (D8)
+    #   The known-binary guard (a stray $_ in a known binary's args is just
+    #   data, 2026-08-03 report) applies ONLY to a single-segment command with
+    #   no pipe. 'aws ... | ForEach-Object { $_ }' has a pipe, so the marker
+    #   wins and the COMPOUND routes 'powershell' (the AST then splits the
+    #   pipeline and the leaf 'aws ...' still resolves 'aws_cli').
+    #   '$(' and '${' stay excluded: valid bash substitution/expansion.
+    # -------------------------------------------------
     $startsKnownBinary = $false
-    foreach ($prefix in $script:KnownBinaryPrefixes) {
-        if ($trimmed -match $prefix.Pattern) { $startsKnownBinary = $true; break }
+    if (@($views.BashSegments).Count -eq 1 -and $Trimmed -notmatch '\|') {
+        foreach ($prefix in $script:KnownBinaryPrefixes) {
+            if ($Trimmed -match $prefix.Pattern) { $startsKnownBinary = $true; break }
+        }
     }
     if (-not $startsKnownBinary -and
-        ($trimmed -match '\$_' -or
-         $trimmed -match '\$PSItem\b' -or
-         $trimmed -match '\|\s*ForEach-Object\b' -or
-         $trimmed -match '\|\s*Where-Object\b' -or
-         $trimmed -match '@\(')) {
+        ($Trimmed -match '\$_' -or
+         $Trimmed -match '\$PSItem\b' -or
+         $Trimmed -match '\|\s*ForEach-Object\b' -or
+         $Trimmed -match '\|\s*Where-Object\b' -or
+         $Trimmed -match '@\(')) {
         return 'powershell'
     }
 
     # -------------------------------------------------
-    # 2. Known binary prefixes (check first word or words after shell wrappers)
+    # Step 4: Guarded AST structural probe (M2)
+    #   Prefilter + zero-parse-error + positive structural proof (statements,
+    #   hashtable, assignment, member invocation, cmdlet-headed CommandAst...).
+    #   '(Get-Date).Year' (InvokeMemberExpressionAst) and '{Get-ChildItem}'
+    #   (cmdlet CommandAst) route 'powershell' here.
     # -------------------------------------------------
+    if (Test-PowerShellAstStructure -Text $Trimmed -Views $views) {
+        return 'powershell'
+    }
 
-    foreach ($prefix in $script:KnownBinaryPrefixes) {
-        if ($trimmed -match $prefix.Pattern) {
-            return $prefix.Domain
+    # -------------------------------------------------
+    # Step 5: Fallback: KnownBinaryPrefixes -> DosMarkerRegex -> 'linux'
+    #   Same file-extension veto as Step 2 ('docker-compose.ps' must NOT be
+    #   claimed by '^docker\b'; it falls to 'linux' -> generic unknown ask).
+    # -------------------------------------------------
+    if (-not $extVeto) {
+        foreach ($prefix in $script:KnownBinaryPrefixes) {
+            if ($Trimmed -match $prefix.Pattern) { return $prefix.Domain }
         }
+        if ($script:DosMarkerRegex.IsMatch($Trimmed)) { return 'dos_cmd' }
     }
-
-    # -------------------------------------------------
-    # 3. DOS/CMD markers
-    # -------------------------------------------------
-
-    if ($script:DosMarkerRegex.IsMatch($trimmed)) {
-        return 'dos_cmd'
-    }
-
-    # -------------------------------------------------
-    # 4. Fallback
-    # -------------------------------------------------
 
     return 'linux'
 }
@@ -289,8 +1092,33 @@ function Split-Commands {
         return $segments
     }
 
+    # ------------------------------------------------------------------
+    # Step 0 (v6 Slice 1a, DOM-25/26/27): bash-view union pre-split.
+    # The legacy splitters cannot see bash-only separators: a lone '&'
+    # (background job) and a quote escaped as \'. When the bash tokenizer
+    # splits at such a separator, its segments replace the semicolon-part
+    # list so the remaining steps (&&, ||, newline, pipe, parens) run per
+    # bash segment. Skipped when any segment carries a stdin source: the
+    # bash tokenizer strips redirect/heredoc spans from CommandText, so
+    # the legacy text must stay authoritative there. PowerShell segments
+    # are covered by the AST walk and are never touched.
+    # ------------------------------------------------------------------
+    $semiParts = $null
+    if ($Domain -ne 'powershell') {
+        $bashSegs = @(Split-BashTopLevel -Text $Command)
+        if ($script:LastBashSplitLoneAmp -or $script:LastBashSplitEscapedQuote) {
+            $stdinFree = $true
+            foreach ($bs in $bashSegs) { if ($bs.HasStdinSource) { $stdinFree = $false; break } }
+            if ($stdinFree -and $bashSegs.Count -gt 1) {
+                $semiParts = @($bashSegs | ForEach-Object { $_.CommandText } | Where-Object { $_ })
+            }
+        }
+    }
+
     # Step 1: Split on semicolons first (not inside quotes)
-    $semiParts = Split-NotInQuotes -Text $Command -Delimiter ';'
+    if (-not $semiParts) {
+        $semiParts = Split-NotInQuotes -Text $Command -Delimiter ';'
+    }
 
     foreach ($part in $semiParts) {
         # Step 2: Split each semicolon-part on && (not inside quotes)
@@ -499,10 +1327,11 @@ function Get-ParenGroupContents {
     $inS = $false; $inD = $false; $pd = 0; $start = -1
     for ($i = 0; $i -lt $Text.Length; $i++) {
         $ch = $Text[$i]
-        if ($inS) { if ($ch -eq "'") { $inS = $false }; continue }
-        if ($inD) { if ($ch -eq '"') { $inD = $false }; continue }
-        if ($ch -eq "'") { $inS = $true; continue }
-        if ($ch -eq '"') { $inD = $true; continue }
+        # Smart-quote aware (v6 1a): U+2018..U+201E open/close quotes too.
+        if ($inS) { if ($script:SmartSingleQuoteChars.IndexOf($ch) -ge 0) { $inS = $false }; continue }
+        if ($inD) { if ($script:SmartDoubleQuoteChars.IndexOf($ch) -ge 0) { $inD = $false }; continue }
+        if ($script:SmartSingleQuoteChars.IndexOf($ch) -ge 0) { $inS = $true; continue }
+        if ($script:SmartDoubleQuoteChars.IndexOf($ch) -ge 0) { $inD = $true; continue }
         if ($ch -eq '(') { if ($pd -eq 0) { $start = $i + 1 }; $pd++; continue }
         if ($ch -eq ')') {
             $pd--
@@ -513,7 +1342,7 @@ function Get-ParenGroupContents {
             if ($pd -lt 0) { $pd = 0 }
         }
     }
-    return ,$groups
+    return $groups
 }
 
 # Test-ParenContentIsCommand: is a paren group's content command-shaped?
@@ -559,11 +1388,12 @@ function Split-NotInQuotes {
     while ($i -lt $Text.Length) {
         $ch = $Text[$i]
 
-        if ($ch -eq "'" -and -not $inDouble) {
+        # Smart-quote aware (v6 1a): U+2018..U+201E open/close quotes too.
+        if ($script:SmartSingleQuoteChars.IndexOf($ch) -ge 0 -and -not $inDouble) {
             $inSingle = -not $inSingle
             $current += $ch
         }
-        elseif ($ch -eq '"' -and -not $inSingle) {
+        elseif ($script:SmartDoubleQuoteChars.IndexOf($ch) -ge 0 -and -not $inSingle) {
             $inDouble = -not $inDouble
             $current += $ch
         }
@@ -638,12 +1468,13 @@ function Split-OperatorNotInQuotes {
     while ($i -lt $Text.Length) {
         $ch = $Text[$i]
 
-        if ($ch -eq "'" -and -not $inDouble) {
+        # Smart-quote aware (v6 1a): U+2018..U+201E open/close quotes too.
+        if ($script:SmartSingleQuoteChars.IndexOf($ch) -ge 0 -and -not $inDouble) {
             $inSingle = -not $inSingle
             $current += $ch
             $i++
         }
-        elseif ($ch -eq '"' -and -not $inSingle) {
+        elseif ($script:SmartDoubleQuoteChars.IndexOf($ch) -ge 0 -and -not $inSingle) {
             $inDouble = -not $inDouble
             $current += $ch
             $i++
@@ -1468,13 +2299,61 @@ function Find-NestedCommands {
 
 function Split-SubshellCommands {
     param(
-        [string]$Command
+        [string]$Command,
+        [string]$ParentDomain
     )
 
     $results = New-Object System.Collections.ArrayList
 
     if (-not $Command -or [string]::IsNullOrWhiteSpace($Command)) {
         return $results.ToArray()
+    }
+
+    # Helper: extract one balanced-paren span starting at $AfterOpen (the char
+    # after the opening '('), honoring inner quotes. Returns @{ Inner; End }
+    # where End is the index of the matching ')', or $null when unmatched.
+    $extractParenSpan = {
+        param([string]$S, [int]$AfterOpen)
+        $depth = 1
+        $j = $AfterOpen
+        $iS = $false; $iD = $false
+        while ($j -lt $S.Length -and $depth -gt 0) {
+            $c = $S[$j]
+            if ($c -eq "'" -and -not $iD) { $iS = -not $iS }
+            elseif ($c -eq '"' -and -not $iS) { $iD = -not $iD }
+            elseif ($c -eq '(' -and -not $iS -and -not $iD) { $depth++ }
+            elseif ($c -eq ')' -and -not $iS -and -not $iD) {
+                $depth--
+                if ($depth -eq 0) {
+                    return @{ Inner = $S.Substring($AfterOpen, $j - $AfterOpen).Trim(); End = $j }
+                }
+            }
+            $j++
+        }
+        return $null
+    }
+
+    # Helper: add a subshell-style entry (inner text + Split-Commands
+    # decomposition + recursive subshell extraction), same contract as $(...).
+    $addSubshellEntry = {
+        param($Res, [string]$Inner, [string]$ParentLabel)
+        if (-not $Inner) { return }
+        $innerDomain = Get-CommandDomain -Command $Inner
+        $null = $Res.Add([PSCustomObject]@{
+            CommandText   = $Inner
+            Domain        = $innerDomain
+            IsPipeline    = $false
+            ParentCommand = $ParentLabel
+        })
+        foreach ($sr in (Split-Commands -Command $Inner -Domain $innerDomain)) {
+            if ($sr.CommandText -ne $Inner) {
+                $sr.ParentCommand = $ParentLabel
+                $null = $Res.Add($sr)
+            }
+        }
+        foreach ($ns in (Split-SubshellCommands -Command $Inner)) {
+            $null = $Res.Add($ns)
+        }
     }
 
     $i = 0
@@ -1496,6 +2375,23 @@ function Split-SubshellCommands {
             $inDouble = -not $inDouble
             $i++
             continue
+        }
+
+        # --------------------------------------------
+        # Detect bash process substitution <(...) / >(...) (outside quotes)
+        # --------------------------------------------
+        if ((-not $inSingle) -and (($ch -eq '<') -or ($ch -eq '>')) -and
+            ($Command[$i + 1] -eq '(') -and
+            (($i -eq 0) -or (($Command[$i - 1] -ne '<') -and ($Command[$i - 1] -ne '>')))) {
+            $span = & $extractParenSpan $Command ($i + 2)
+            if ($span) {
+                if ($span.Inner -and $span.Inner -notmatch '^\$[\w:]+\.[\w:.]+$') {
+                    $parentLabel = "$ch$($span.Inner)$ch"
+                    & $addSubshellEntry $results $span.Inner $parentLabel
+                }
+                $i = $span.End + 1
+                continue
+            }
         }
 
         # --------------------------------------------
@@ -1581,6 +2477,53 @@ function Split-SubshellCommands {
         }
 
         $i++
+    }
+
+    # --------------------------------------------
+    # Paired bash backticks `...` (v6 1a, V4-B2/V3-R3): only for non-PS
+    # parents and only when the views report a PAIRED backtick (an unpaired
+    # PS escape backtick like "a`tb" must not trigger extraction). Spans are
+    # taken outside '...' and $'...' only; \` inside the span is escaped.
+    # --------------------------------------------
+    if ($ParentDomain -and $ParentDomain -ne 'powershell') {
+        $views = Get-CommandViews -Command $Command
+        if ($views.HasPairedBashBackticks) {
+            $k = 0
+            $kInS = $false
+            while ($k -lt $Command.Length) {
+                $kc = $Command[$k]
+                if ($kInS) {
+                    if ($kc -eq "'") { $kInS = $false }
+                    $k++
+                    continue
+                }
+                if ($kc -eq "'") { $kInS = $true; $k++; continue }
+                if ($kc -eq '\' -and ($k + 1) -lt $Command.Length) { $k += 2; continue }
+                if ($kc -eq '`') {
+                    # Find the closing backtick, honoring \` escapes.
+                    $m = $k + 1
+                    $found = $false
+                    while ($m -lt $Command.Length) {
+                        $mc = $Command[$m]
+                        if ($mc -eq '\' -and ($m + 1) -lt $Command.Length) { $m += 2; continue }
+                        if ($mc -eq '`') { $found = $true; break }
+                        $m++
+                    }
+                    if ($found) {
+                        $inner = $Command.Substring($k + 1, $m - $k - 1)
+                        # Unescape bash \` -> `
+                        $inner = $inner -replace '\\`', '`'
+                        if ($inner -and $inner -notmatch '^\$[\w:]+\.[\w:.]+$') {
+                            $btParent = [string][char](0x60) + $inner + [string][char](0x60)
+                            & $addSubshellEntry $results $inner $btParent
+                        }
+                        $k = $m + 1
+                        continue
+                    }
+                }
+                $k++
+            }
+        }
     }
 
     return $results.ToArray()

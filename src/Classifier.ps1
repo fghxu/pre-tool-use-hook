@@ -625,8 +625,8 @@ function Invoke-Classify {
         $nestedCommands += @(Find-NestedCommands -Command $seg.CommandText -ParentDomain $seg.Domain)
     }
 
-    # -- 4c-2: Extract subshell commands $(command) --
-    $subshellCommands = @(Split-SubshellCommands -Command $command)
+    # -- 4c-2: Extract subshell commands $(command), <(...), >(...), `...` --
+    $subshellCommands = @(Split-SubshellCommands -Command $command -ParentDomain $domain)
 
     # -- 4c-3: Check redirection targets --
     $redirectionResult = Test-RedirectionTarget -Command $command -Config $Config
@@ -641,6 +641,43 @@ function Invoke-Classify {
         # identified as non-commands (2026-09-15: production log showed
         # unclassified [pscustomobject] fragments forcing unnecessary ask).
         $allCommands = $astCommands + $subshellCommands
+
+        # -- 4b-2b: CommandAst-free top-level statement certification (v6 1a) --
+        # A top-level statement with NO CommandAst (e.g. '$null =
+        # [System.IO.File]::WriteAllText(...)') is invisible to the command
+        # walker, so it never reaches Resolve-Command and the arbiter never
+        # runs (no blockers). Certify every such statement with Test-SafeAst
+        # (the same gate the arbiter's Pass 2 uses); a failing statement
+        # becomes an atomic-unknown entry so the decision stays ask with the
+        # truthful static-method reason. Statements that DO contain a
+        # CommandAst are skipped -- the walker already covers them.
+        $astType4b2 = 'System.Management.Automation.Language.Parser' -as [type]
+        if ($astType4b2) {
+            $tok4b2 = $null; $err4b2 = $null
+            try { $root4b2 = $astType4b2::ParseInput($command, [ref]$tok4b2, [ref]$err4b2) }
+            catch { $root4b2 = $null }
+            if ($root4b2 -and $root4b2.EndBlock -and -not ($err4b2 -and $err4b2.Count -gt 0)) {
+                $ownCmds4b2 = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                foreach ($st4b2 in $root4b2.EndBlock.Statements) {
+                    foreach ($c4b2 in $st4b2.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                        [void]$ownCmds4b2.Add($c4b2.Extent.Text.Trim())
+                    }
+                }
+                foreach ($st4b2 in $root4b2.EndBlock.Statements) {
+                    $cmdCount4b2 = @($st4b2.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)).Count
+                    if ($cmdCount4b2 -gt 0) { continue }
+                    if (Test-SafeAst -Ast $st4b2 -AllowedCommands $ownCmds4b2 -Config $Config) { continue }
+                    $stText4b2 = $st4b2.Extent.Text
+                    $allCommands = @($allCommands) + [PSCustomObject]@{
+                        CommandText   = $stText4b2
+                        Domain        = 'powershell'
+                        IsPipeline    = $false
+                        ParentCommand = $null
+                        AtomicReason  = (Get-AtomicUnknownReason -Text $stText4b2 -Config $Config)
+                    }
+                }
+            }
+        }
     }
     elseif ($safeExpressions.Count -gt 0) {
         $allCommands = $safeExpressions + $nestedCommands + $subshellCommands
@@ -666,62 +703,7 @@ function Invoke-Classify {
     elseif ((@(Get-PowerShellCommands -Command $command)).Count -eq 0 -and
             $safeExpressions.Count -eq 0 -and
             (Test-PowerShellParses -Command $command)) {
-        # Unanchored: the static call may sit behind an assignment LHS
-        # ($x = [Type]::Method(...)). Safe here because this branch only runs
-        # with ZERO cmdlets, so no leading command can be misread as a type.
-        # Truthfulness guard: only name it "not on allowlist" when the matched
-        # Type::Method is genuinely absent from the static allowlist — an
-        # allowlisted static inside a partially-unsafe expression would
-        # otherwise get a misleading message (decision stays ask either way).
-        $staticSet = $null
-        if ($Config -and (Get-Member -InputObject $Config -Name '_dotnetStaticMethodAllowlist' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
-            $staticSet = $Config._dotnetStaticMethodAllowlist
-        }
-        # R3 (2026-09-18): static regex array for the miss-then-regex fallback.
-        $staticRegexes = @()
-        if ($Config -and (Get-Member -InputObject $Config -Name '_dotnetStaticMethodAllowlistRegex' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
-            $staticRegexes = @($Config._dotnetStaticMethodAllowlistRegex)
-        }
-        $isUnlistedStatic = $false
-        $isDeniedStatic = $false
-        $atomType = $null
-        $atomMethod = $null
-        if ($command -match '\[([^\]]+)\]\s*::\s*([A-Za-z_]\w*)\s*\(') {
-            # Capture $Matches into locals IMMEDIATELY: the allow-regex loop
-            # below re-runs -match on $writtenKey and CLOBBERS $Matches (rows
-            # without capture groups, e.g. the Class-C families, leave
-            # $Matches[1] null -> method call on null crashed - caught by the
-            # F5 red/green run 2026-09-19).
-            $atomType = $Matches[1].Trim()
-            $atomMethod = $Matches[2]
-            $writtenKey = "$atomType::$atomMethod"
-            $onExact = $staticSet -and $staticSet.Contains($writtenKey)
-            # Regex fallback: an allowlisted-by-regex static is "on the allowlist"
-            # for truthfulness purposes (avoids a misleading 'not on allowlist'
-            # message). Decision stays ask either way.
-            $onRegex = $false
-            if (-not $onExact) {
-                foreach ($re in $staticRegexes) {
-                    if ($null -eq $re) { continue }
-                    if ($writtenKey -match $re) { $onRegex = $true; break }
-                }
-            }
-            $isUnlistedStatic = (-not $onExact) -and (-not $onRegex)
-            # F5 (2026-09-19): a DENIED static outranks both wordings - name the
-            # denylist so the ask reason says WHY (deny beats allow by design).
-            # Decision stays ask either way; wording only.
-            $isDeniedStatic = Test-StaticDeniedByText -Config $Config -TypeName $atomType -MethodName $atomMethod
-        }
-        if ($isDeniedStatic) {
-            $atomicReason = "static method denied by denylist: [$atomType]::$atomMethod (see safe_expressions.dotnet_static_method_denylist)"
-        }
-        elseif ($isUnlistedStatic) {
-            $atomicReason = "static method not on allowlist: [$atomType]::$atomMethod (see safe_expressions.dotnet_static_method_allowlist)"
-        }
-        else {
-            $truncatedAtomic = $command.Substring(0, [Math]::Min(80, $command.Length))
-            $atomicReason = "unsafe PowerShell expression (fail-closed): $truncatedAtomic"
-        }
+        $atomicReason = Get-AtomicUnknownReason -Text $command -Config $Config
         # One synthetic entry carrying the pre-computed reason. It stays in
         # $allCommands (so count >= 1, no 4d early-return) and STEP 4e honors
         # its AtomicReason instead of re-resolving (Resolve-Command would emit
@@ -881,6 +863,10 @@ function Invoke-Classify {
             $rr = "$($redirectionResult.Reason)"
             if ($rr -match 'temp path|under current directory|editable path') {
                 $redirTier = 'editable_path'
+            } else {
+                # Plain-allow fd/input redirects (2>&1, <<, <<<) write no file:
+                # stamp read_only so no SubResult is left unlabeled (DOM-31).
+                $redirTier = 'read_only'
             }
         }
         $redirSubResult = [PSCustomObject]@{
@@ -1059,6 +1045,76 @@ function Invoke-Classify {
 # caller can stamp truthful tiers back onto the pre-arbitration sub-results.
 # =============================================================================
 
+function Get-AtomicUnknownReason {
+    <#
+    .SYNOPSIS
+        Computes the atomic-unknown ask reason for one unsafe PowerShell
+        expression (2026-09-17 Layer 2 wording; shared by the 4b-3 whole-
+        statement branch and the 4b-2b CommandAst-free statement gate).
+        Denylist wording wins over not-on-allowlist, which wins over the
+        generic fail-closed text.
+    #>
+    param(
+        [string]$Text,
+        [PSCustomObject]$Config
+    )
+    # Unanchored: the static call may sit behind an assignment LHS
+    # ($x = [Type]::Method(...)).
+    # Truthfulness guard: only name it "not on allowlist" when the matched
+    # Type::Method is genuinely absent from the static allowlist -- an
+    # allowlisted static inside a partially-unsafe expression would
+    # otherwise get a misleading message (decision stays ask either way).
+    $staticSet = $null
+    if ($Config -and (Get-Member -InputObject $Config -Name '_dotnetStaticMethodAllowlist' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
+        $staticSet = $Config._dotnetStaticMethodAllowlist
+    }
+    # R3 (2026-09-18): static regex array for the miss-then-regex fallback.
+    $staticRegexes = @()
+    if ($Config -and (Get-Member -InputObject $Config -Name '_dotnetStaticMethodAllowlistRegex' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
+        $staticRegexes = @($Config._dotnetStaticMethodAllowlistRegex)
+    }
+    $isUnlistedStatic = $false
+    $isDeniedStatic = $false
+    $atomType = $null
+    $atomMethod = $null
+    if ($Text -match '\[([^\]]+)\]\s*::\s*([A-Za-z_]\w*)\s*\(') {
+        # Capture $Matches into locals IMMEDIATELY: the allow-regex loop
+        # below re-runs -match on $writtenKey and CLOBBERS $Matches (rows
+        # without capture groups, e.g. the Class-C families, leave
+        # $Matches[1] null -> method call on null crashed - caught by the
+        # F5 red/green run 2026-09-19).
+        $atomType = $Matches[1].Trim()
+        $atomMethod = $Matches[2]
+        $writtenKey = "$atomType::$atomMethod"
+        $onExact = $staticSet -and $staticSet.Contains($writtenKey)
+        # Regex fallback: an allowlisted-by-regex static is "on the allowlist"
+        # for truthfulness purposes (avoids a misleading 'not on allowlist'
+        # message). Decision stays ask either way.
+        $onRegex = $false
+        if (-not $onExact) {
+            foreach ($re in $staticRegexes) {
+                if ($null -eq $re) { continue }
+                if ($writtenKey -match $re) { $onRegex = $true; break }
+            }
+        }
+        $isUnlistedStatic = (-not $onExact) -and (-not $onRegex)
+        # F5 (2026-09-19): a DENIED static outranks both wordings - name the
+        # denylist so the ask reason says WHY (deny beats allow by design).
+        # Decision stays ask either way; wording only.
+        $isDeniedStatic = Test-StaticDeniedByText -Config $Config -TypeName $atomType -MethodName $atomMethod
+    }
+    if ($isDeniedStatic) {
+        return "static method denied by denylist: [$atomType]::$atomMethod (see safe_expressions.dotnet_static_method_denylist)"
+    }
+    elseif ($isUnlistedStatic) {
+        return "static method not on allowlist: [$atomType]::$atomMethod (see safe_expressions.dotnet_static_method_allowlist)"
+    }
+    else {
+        $truncatedAtomic = $Text.Substring(0, [Math]::Min(80, $Text.Length))
+        return "unsafe PowerShell expression (fail-closed): $truncatedAtomic"
+    }
+}
+
 function Invoke-PowerShellArbitration {
     param(
         [string]$Command,
@@ -1132,6 +1188,52 @@ function Merge-WorstTier {
     return $A
 }
 
+function Resolve-FunctionDefinitionAsArbiter {
+    <#
+    .SYNOPSIS
+        Arbiter-side decomposition of a function-definition text
+        ('function X { cmd }'). Returns the worst body tier on success,
+        'NO' when the text is not a single function definition or any body
+        command cannot be shown safe. Body commands use PLAIN Resolve-Command
+        (not the arbiter) so script drilldown still inspects -File targets.
+    #>
+    param(
+        [string]$Text,
+        [PSCustomObject]$Config,
+        [int]$Depth
+    )
+    if ($Depth -gt 5) { return 'NO' }
+    $astType = 'System.Management.Automation.Language.Parser' -as [type]
+    if (-not $astType) { return 'NO' }
+    $tokens = $null; $errors = $null
+    try { $ast = $astType::ParseInput($Text, [ref]$tokens, [ref]$errors) }
+    catch { return 'NO' }
+    if ($errors -and $errors.Count -gt 0) { return 'NO' }
+    if (-not $ast -or -not $ast.EndBlock) { return 'NO' }
+    $stmts = @($ast.EndBlock.Statements)
+    if ($stmts.Count -ne 1) { return 'NO' }
+    $fn = $stmts[0] -as [System.Management.Automation.Language.FunctionDefinitionAst]
+    if (-not $fn -or -not $fn.Body -or -not $fn.Body.EndBlock) { return 'NO' }
+
+    $bodyAllowed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $worst = ''
+    foreach ($bstmt in $fn.Body.EndBlock.Statements) {
+        foreach ($bc in $bstmt.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+            $btext = $bc.Extent.Text.Trim()
+            if (-not $btext) { return 'NO' }
+            $bdom = Get-CommandDomain -Command $btext
+            $br = Resolve-Command -Command $btext -Domain $bdom -Config $Config
+            if ($br.Decision -ne 'allow') { return 'NO' }
+            $worst = Merge-WorstTier $worst "$($br.Tier)"
+            [void]$bodyAllowed.Add($btext)
+        }
+    }
+    foreach ($bstmt in $fn.ScriptBlock.EndBlock.Statements) {
+        if (-not (Test-SafeAst -Ast $bstmt -AllowedCommands $bodyAllowed -Config $Config)) { return 'NO' }
+    }
+    return $worst
+}
+
 function Resolve-AsArbiter {
     <#
     .SYNOPSIS
@@ -1191,6 +1293,13 @@ function Resolve-AsArbiter {
         foreach ($n in $nested) {
             $nr = Resolve-Command -Command $n.CommandText -Domain $n.Domain -Config $Config
             if ($nr.Decision -eq 'allow') { $worst = Merge-WorstTier $worst $nr.Tier; continue }
+            # Function-definition nested text ('function X { cmd }') routes
+            # 'powershell' and Resolve-Command cannot allow a definition.
+            # Decompose it: every command in the body must resolve allow
+            # (plain resolution -- drilldown must still see the bodies), and
+            # every body statement must certify via Test-SafeAst.
+            $ftier = Resolve-FunctionDefinitionAsArbiter -Text $n.CommandText -Config $Config -Depth $Depth
+            if ($ftier -ne 'NO') { $worst = Merge-WorstTier $worst $ftier; continue }
             # Try finer decomposition of the nested text.
             $leaves = @(Split-Commands -Command $n.CommandText -Domain $n.Domain)
             $leafOk = $true

@@ -58,15 +58,15 @@ Date: 2026-12-18 (v6: folds in required patches P1-P7, V5-B1..V5-B5, V5-M1..V5-M
 ```jsonc
 "safe_expressions":{
 	"dotnet_method_allowlist": [ /* existing */ ] ,
-	"dotnet_method_allowlist": [ /* existing */ ] ,
-	"dotnet_method_allowlist": [ /* existing */ ] ,
-	"dotnet_method_allowlist": [ /* existing */ ] ,
-	"dotnet_method_allowlist": [ /* existing */ ] ,
+	"dotnet_static_method_allowlist": [ /* existing */ ] ,
+	"dotnet_static_method_allowlist_regex": [ /* existing */ ] ,
+	"dotnet_static_method_denylist": [ /* existing */ ] ,
+	"dotnet_static_method_denylist_regex": [ /* existing */ ] ,
 	"member_name_allowlist":[
-		"Name"
+		"Name","FullName","BaseName", "Extention", "DirectoryName", "Directory", "Parent", "Root", "Exists"
 	],
 	"denied_env_vars_regex": [
-		"^(?:PATH|PATHNEXT)$"
+		"^(?:PATH|PATHNEXT|PSMODULEPATH|PSEXEUTIONPOLICYPREFERENCE|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME)$"
 	],
 	
 	"python": {
@@ -78,7 +78,14 @@ Date: 2026-12-18 (v6: folds in required patches P1-P7, V5-B1..V5-B5, V5-M1..V5-M
 		"max_code_bytes": 32768,
 		"max_checks_per_command": 4,
 		"allowed_modules": [
-			"ast","base64"
+			"ast","base64","binascii", "bisect", "collections", "collections.abc", 
+			"copy", "csv", "dataclasses", "datetime", "decimal", "difflib", "enum", 
+			"fnmatch", "fractions", "functools", "glob", "gzip", "hashlib", "hmac", 
+			"html", "importlib.metadata", "io", "ipaddress", "itertools", "json", 
+			"math", "ntpath", "operator", "os", "os.path", "pathlib", "platform", 
+			"posixpath", "pprint", "re", "shlex", "shutil", "stat", "string", 
+			"Struct", "sys", "textwrap", "time", "tomllib", "typing", "unicodedata", 
+			"urllib.parse", "UUID", "xml.etree.ElementTree", "zlib"
 		]
 		"allowed_calls_extra": [],
 		"denied_calls": []

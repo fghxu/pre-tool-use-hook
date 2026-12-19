@@ -424,11 +424,15 @@ function Resolve-Command {
     #   path check. If NO target can be extracted the branch does NOT decide —
     #   the command falls through to the existing tiers (today's behavior).
     # -------------------------------------------------
-    if ($firstToken -and -not $IsRemote) {
+    if ($firstToken -and -not $IsRemote -and -not $script:TokenizerDivergence) {
         # R2: local deletions only. A remote sub-command (ssh / docker exec /
         # kubectl exec) deletes on ANOTHER host, so this machine's editable_paths /
         # CWD / temp policy must not auto-allow it — skip the carve-out and let the
         # existing tiers decide (pre-change ask behavior preserved).
+        # v6 DOM-22/24/27: when the tokenizer saw a divergence trigger (smart
+        # quotes, backticks, bash \', lone &), the segment boundaries feeding this
+        # branch may themselves be wrong, so the path-policy auto-allow is locked
+        # out; the deleter falls through to the modifying tiers (ask blocker).
         # Preserve the ORIGINAL casing of the program token for MatchedPattern: the
         # Classifier's top-level reason is built as "<MatchedPattern> (<Risk>)", so
         # 'Remove-Item' must keep its capital to read naturally and to match the
@@ -991,10 +995,15 @@ function Resolve-Command {
         # Keeps allowing whitespace-free tokens ($true, $i++, }, EOF, ...).
         # Excludes .NET/method invocations — anything with parens or '::' such as
         # [Type]::Method(...), $var.Method(), $proc.Kill() — which must fall
-        # through to normal classification.
+        # through to normal classification. Also excludes hyphenated tokens
+        # (DOM-07: 'memo-companion' is a command NAME, not a heredoc marker;
+        # heredoc tags conventionally never contain '-'), so unknown hyphenated
+        # binaries reach the generic 'unknown command' ask fail-closed.
         $bareToken = $Command.Trim()
-        if ($bareToken -notmatch '\s' -and $bareToken -notmatch '[()]' -and $bareToken -notmatch '::' -and $bareToken -notmatch '\.') {
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (heredoc delimiter or marker)" -MatchedPattern $firstWord -Risk "none"
+        if ($bareToken -notmatch '\s' -and $bareToken -notmatch '[()]' -and $bareToken -notmatch '::' -and $bareToken -notmatch '\.' -and $bareToken -notmatch '-') {
+            # v6 P8: marker allows are explicitly read_only so every subresult
+            # carries a tier (DOM-22 trailing-quote segment).
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (heredoc delimiter or marker)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only"
         }
 
         # 2.5i: User-defined shell function calls — when the first word looks
