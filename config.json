@@ -28,9 +28,9 @@
   "llm_second_opinion": {
     "enabled": false,
     "level": "complex_commands",
-    "base_uri": "http://127.0.0.1:3030",
+    "base_uri": "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic",
     "_models_for_pick": "GLM-5.2 , deepseek-v4-flash, deepseek-v4-pro, claude-opus-4.7, gpt-5.6-sol",
-    "model": "claude-opus-4.7",
+    "model": claude-haiku-5-5",
     "api_key": "",
     "timeout_ms": 30000,
     "temperature": 0.0,
