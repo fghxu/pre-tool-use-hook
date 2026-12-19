@@ -244,7 +244,7 @@ Double-quoted Form 1 regex (forbids $ and ` and \ and " and ! and % and smart qu
 - **Slice 0:** Baseline capture under powershell.exe 5.1 and pwsh 7.
 - **Slice 0.5:** F12 TestRunner assertion attributes + meta-tests.
 - **Slice 1a:** F1 dual-view tokenization + non-leading lone `&` rule (V4-M1). OQ1 budget: 0 regressions on baseline suites, and `<= 2%` new asks on the **2026-12-01..17** read-only corpus (excluding 2026-12-18* live review-probe logs) before narrowing PS union to cmdlet/alias/CLI heads.
-- **Slice 1b:** F3 zero-diff Invoke-ClassifyEngine refactor + F2 `$Ctx` at Step 0a covering pipes, `<<`, `<<<`, `<`, wrapper stdin inheritance (P3), `--noexit`/`-noe` (P3), script-operand guard (P2), remote-sink peeling (P6) and `STDIN_PROGRAM_SINKS` + `Source = 'structural'` Branch 7 guard (P8).
+- **Slice 1b:** F3 zero-diff Invoke-ClassifyEngine refactor + F2 `$Ctx` at Step 0a covering pipes, `<<`, `<<<`, `<`, wrapper stdin inheritance (P3), `--noexit`/`-noe` (P3), script-operand guard (P2), remote-sink peeling (P6), and `STDIN_PROGRAM_SINKS` + `Source = 'structural'` Branch 7 guard (P8).
 - **Slice 1c:** P1 provider-cmdlet gate, P2 pwsh positional scripts, F4 binder, F6 general wrapper unwrap + P4 xargs taint + closed-option `-lc` bundles (V4-M3) + P5 awk/sed program gate, F7 standalone `{` brace rule, hardened Test-SafeAst, F10 env + set.
 - **Slice 2:** CLI_Tools engine + `"position": "global"` + `"regex_outside"` + P7 `--exec-path` rule.
 - **Slice 3:** `src/py_ast_check.py` + `Get-PythonInvocation` (`-i` inspect guard P3) + F11 module-data prefix rule.

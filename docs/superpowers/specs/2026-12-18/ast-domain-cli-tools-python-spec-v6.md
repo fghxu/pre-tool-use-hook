@@ -10,7 +10,7 @@ Date: 2026-12-18 (v6: folds in required patches P1-P7, V5-B1..V5-B5, V5-M1..V5-M
   1. Python source code (shell-invariant `-c` literal without `-i` inspect mode or smart quotes, or literal stdin piped/heredoc/here-string to `python` / `python -` without `-i`) is never passed to `Get-PowerShellCommands` or `Split-Commands` as shell statements; PowerShell code is never passed to `py_ast_check.py`.
   2. All resolution context (`HasStdinSource`, `StdinText`, `StdinIsLiteral`, `IsPipelineSink`, `ResolvedExecutable`, `IsRemote`, `ArgsFromStdin`, `Depth`) travels in one `$Ctx` object forwarded through every recursion (F2). The Stdin-Consumer Gate runs at Step 0a whenever `$Ctx.HasStdinSource` is true — covering pipes (`idx >= 1`), `<<DELIM` heredocs, `<<< WORD` here-strings, `< file` / `<& n` input redirects (V4-B2), and outer stdin inherited by top-level inner commands of `-c`/`-Command`/`/c` wrappers (P3), keeping the gate ON whenever `pwsh`/`powershell` passes `-NoExit`/`--noexit`/`-noe` (P3) or `cmd` passes `/k`, and asking whenever an interpreter also carries a script operand (`'echo hi' | bash ./evil.sh`, `pwsh .\evil.ps1` — P2).
   3. Every literal body inspected by the gate or Linux 2.5 brace rules runs through `Invoke-ClassifyEngine` (F3 — full subshell `$(...)`, `<(...)`/`>(...)`, paired backtick `` `...` ``, redirection, wrapper, and AST engine, sharing per-call `PyAstChecksUsed`/`CwdChangedInCall`/`DrilldownVisited` with `Depth <= 3`, `-AllowArbitration:$false`, and `-IsRemote` propagated from `ssh`/`docker exec`/`kubectl exec` peeling P6).
-  4. Piped/redirected inputs are treated as inert data only when the wrapper-peeled sink (`Expand-CommandWrapper`, F6/P4/P6) is in the closed `DATA_STDIN_CONSUMERS` allowlist (F9) (with `awk`/`sed` program arguments separately gated by `Test-AwkSedSafety` — P5) or is a non-interpreter deterministic `read_only` command (`Get-Date`, `git hash-object --stdin`). Every gate ask stamps `MatchedPattern = 'stdin-consumer-gate'`, and `Resolve-AsArbiter` returns `'NO'` on any non-data command carrying a stdin source (`idx >= 1`, `<<`, `<<<`, `<` — V2-B1, V4-B2).
+  4. Piped/redirected inputs are treated as inert data only when the wrapper-peeled sink (`Expand-CommandWrapper`, F6/P4/P6) is in the closed `DATA_STDIN_CONSUMERS` allowlist (F9) (with `awk`/`sed` program arguments separately gated by `Test-AwkSedSafety` — P5) or resolves via an explicit configured `read_only` rule/cmdlet (`Tier -eq 'read-only'` and `Source -ne 'structural'`, - never Step 2.5 structural/bare-word allows, `strictness_gated`, `editable_path`,`trusted_programs`, or arbitration - P8!). Every gate ask stamps `MatchedPattern = 'stdin-consumer-gate'`, and `Resolve-AsArbiter` returns `'NO'` on any non-data command carrying a stdin source (`idx >= 1`, `<<`, `<<<`, `<` — V2-B1, V4-B2).
 
 - **INV-3 (Dual-View Single-Command Sovereignty — M1, M2, V3-B1, V4-M1, F1):** Step 2 sovereignty applies only when **both** the Bash view (`Split-BashTopLevel` == 1 segment, honoring `\'`, `$'...'`, and **non-leading lone `&`** — never splitting a command-initial PS `&`/`.` call/dot operator, V4-M1) **and** the PowerShell AST view (`!PsOk`, OR 1 single-element non-background `PipelineAst` with zero smart-quote `U+2018..U+201E` or backtick divergence) agree there is exactly 1 command. When the views diverge, both readings are classified (two-view union rule).
 
@@ -50,6 +50,40 @@ Date: 2026-12-18 (v6: folds in required patches P1-P7, V5-B1..V5-B5, V5-M1..V5-M
     }
   },
   "AWS_CLI":     { /* AWS service + operation prefix rules */ }
+}
+```
+**Membership rule (`CLI_Tools` vs `Linux`) : OS/POSIX userland utilities and shell builtins stay in `Linux`; standalone developer/cloud/runtime CLIs shipped identically on Windows and POSIX live in `CLI_Tools`.
+
+### 2.2 `safe_expressions.python` (Optional Block in `Config.json`; Build-In Defaults when Absent)
+```jsonc
+"safe_expressions":{
+	"dotnet_method_allowlist": [ /* existing */ ] ,
+	"dotnet_method_allowlist": [ /* existing */ ] ,
+	"dotnet_method_allowlist": [ /* existing */ ] ,
+	"dotnet_method_allowlist": [ /* existing */ ] ,
+	"dotnet_method_allowlist": [ /* existing */ ] ,
+	"member_name_allowlist":[
+		"Name"
+	],
+	"denied_env_vars_regex": [
+		"^(?:PATH|PATHNEXT)$"
+	],
+	
+	"python": {
+		"enabled": true,
+		"executable": "",
+		"trusted-interpreters": [],
+		"require_isolated": false,
+		"timeout_ms":1500,
+		"max_code_bytes": 32768,
+		"max_checks_per_command": 4,
+		"allowed_modules": [
+			"ast","base64"
+		]
+		"allowed_calls_extra": [],
+		"denied_calls": []
+	}
+
 }
 ```
 
@@ -196,15 +230,15 @@ Notes (M1, M7, M9):
 
    4. `cmd` (active whenever `/c` is absent — `/k` keeps the gate ON! V4-B1): literal non-remote `StdinText` -> `Invoke-ClassifyEngine -ForceDomain 'dos_cmd' -Depth ($Ctx.Depth + 1) -AllowArbitration $false`; else `ConvertTo-GateAsk` (`cmd < x.cmd` -> ask, V4-R2).
 
-   5. Always-ask code/DB/JVM/Command-language sinks (`STDIN_PROGRAM_SINKS`,P8): `node`, `ruby`, `perl`, `php`, `groovy`, `lua`, `Rscript`, `osascript`, `cscript`, `wscript`, `psql`, `mysql`, `sqlcmd`, `sqlite3`, `mongosh`, plus (`P8`) `diskpart`, `wmic`,`netsh`, `ftp`, `sftp`, `telnet`, `dc`, `ed`, `ex`, `openssl`, `tclsh`, `wish`, `expect`, `irb`, `jshel`, `julia`, `deno`, `bun`, `R`, `gdb`, `lldb`, `sqlplus`, `at`, `batch`, `crontab`, `mail`, `mailx`, `redis-cli`, `parallel`: always `ConvertTo-GateAsk` (`V6-R1`,`V6-R1b`,`V6-R2`).
+   5. Always-ask code/DB/JVM/Command-language sinks (`STDIN_PROGRAM_SINKS`,P8): `node`, `ruby`, `perl`, `php`, `groovy`, `lua`, `Rscript`, `osascript`, `cscript`, `wscript`, `psql`, `mysql`, `sqlcmd`, `sqlite3`, `mongosh`, plus (`P8`) `diskpart`, `wmic`,`netsh`, `ftp`, `sftp`, `telnet`, `dc`, `ed`, `ex`, `openssl`, `tclsh`, `wish`, `expect`, `irb`, `jshell`, `julia`, `deno`, `bun`, `R`, `gdb`, `lldb`, `sqlplus`, `at`, `batch`, `crontab`, `mail`, `mailx`, `redis-cli`, `parallel`: always `ConvertTo-GateAsk` (`V6-R1`,`V6-R1b`,`V6-R2`).
 
    6. Closed `DATA_STDIN_CONSUMERS` allowlist (F9): Canonicalized PS cmdlets `ForEach-Object`, `Where-Object`, `Get-Member`, `Get-Unique`, `ConvertFrom-*`, `ConvertTo-*`, `Select-*`, `Measure-Object`, `Sort-Object`, `Group-Object`, `Format-*`, `Out-*`, `Write-*`, `Compare-Object`, `Tee-Object`, `Export-*`, `Set-Content`, `Add-Content`, plus CLI filters `cat` (no file operands), `head`, `tail`, `grep`, `egrep`, `fgrep`, `rg`, `findstr`, `sort`, `uniq`, `wc`, `cut`, `tr`, `paste`, `column`, `fold`, `fmt`, `nl`, `od`, `xxd`, `hexdump`, `sha256sum`, `sha1sum`, `md5sum`, `base64`, `jq`, `yq`, `more`, `less`, `clip`, `tee`, and `sed`/`awk`/`gawk`/`mawk`/`nawk` (when no `-f`/`-E` flag is present): clear `HasStdinSource` / `StdinText` from `$Ctx` and continue normal `Resolve-Command` on the consumer!
 
-   7. Non-interpreter Fallback (P8 Review-v6 §5): Resolve the sink by itself (clearing `HasStdinSource` / `StdinText` to avoid recursion).Return that result **only** when **all** of the following hold: 
-     - (a) `Decision` -eq `allow`
-     - (b) `Tier -eq 'read_only'` (never `strictness_gated`, `editable_path`, or `trusted_program` - `V6-R4`), and
-     - (c) `$res.PSObject.Properties['Source'].value -ne 'structural'` - i.e., the `allow` came from an explicit configured pattern (`read_only` entry, `CLI_Tools`/`paramter_commands` `read_only` rule, or PS `read_only_verbs` cmdlet such as `GetDate` in `V5R3d` / `V6-R5`),and **never** from a Step 2.5 structural/bare-word allow (`2.5a..2.5i`) or arbitration!  
-	 In **every other case**, return `ConvertTo_gateAsk`. When `$Ctx.StdinText`  is literal, running `Invoke-ClassifyEngine` on `$Ctx.StdinText`may enrich the `Reason` only - a body `allow` can **never** turn the final decision into `allow` (`echo 'ls' ? at now` -> ask, `V6-R3`!).
+   7. Non-interpreter Fallback (P8, Review-v6 §5): Resolve the sink by itself (clearing `HasStdinSource` / `StdinText` to avoid recursion).Return that result **only** when **all** of the following hold: 
+     - (a) `Decision -eq 'allow'`
+     - (b) `Tier -eq 'read_only'` (never `strictness_gated`, `editable_path`, or `trusted_program` - `V6-R4`!), and
+     - (c) `$res.PSObject.Properties['Source'].value -ne 'structural'` - i.e., the `allow` came from an explicit configured pattern (`read_only` entry, `CLI_Tools`/`parameter_commands` `read-only` rule, or PS `read_only_verbs` cmdlet such as `Get-Date` in `V5-R3d` / `V6-R5`),and **never** from a Step 2.5 structural/bare-word allow (`2.5a..2.5i`) or arbitration!  
+	 In **every other case**, return `ConvertTo-GateAsk`. When `$Ctx.StdinText`  is literal, running `Invoke-ClassifyEngine` on `$Ctx.StdinText`may enrich the `Reason` only - a body `allow` can **never** turn the final decision into `allow` (`echo 'ls' | at now` -> ask, `V6-R3`!).
 	 
 2. Step 0c — General `Expand-CommandWrapper` (xargs P4 & Remote P6), Provider-Path Cmdlet Gate (P1), Interpreter Script Operands (P2), & `Test-AwkSedSafety` (P5):
    - `Expand-CommandWrapper` (F6, P4, P6 — loops up to 5 layers):
@@ -245,7 +279,7 @@ Notes (M1, M7, M9):
    - 2.5d (export/declare/local/readonly + set sub-rule, F10) & 2.5g (VAR=value):
      - Check every assigned variable name against `$Config._deniedEnvVarRegex` -> ask (`MatchedPattern = 'denied-env-var'`, Tier = 'modifying', V3-R5).
      - set handling (F10, V3-M8): `^set$` or `^set\s+[A-Za-z_]\w*$` -> allow (read_only); `^set\s+/a\b` -> check LHS var against `_deniedEnvVarRegex`, else allow (read_only); `^set\s+/p\b` -> ask (modifying); `^set\s+"?([A-Za-z_]\w*)=` -> check `$Matches[1]` against `_deniedEnvVarRegex` (and reject subshells), else allow (read_only).
-   - 2.5h: (`P8`): Reject `STDIN_PROGRAM_SINKS` U `SHELL_INTERP_WRAPPER_HEADS` U `@('iex', 'invoke-expression', 'sal', 'nal', '%')`. **`Source = 'structural'`** on **all** Step 2.5 allows (`2.5a..2.5i`) so Step 0a Branch 7 rejects them (`P8`), while keeping `Tier = 'read_only'` on deterministic 2.5a/c/d/f/g/h allows for `INV-6` reporting.
+   - 2.5h (`P8`): Reject `STDIN_PROGRAM_SINKS` U `SHELL_INTERP_WRAPPER_HEADS` U `@('iex', 'invoke-expression', 'sal', 'nal', '%')`. Stamp **`Source = 'structural'`** on **all** Step 2.5 allows (`2.5a..2.5i`) so Step 0a Branch 7 rejects them (`P8`), while keeping `Tier = 'read_only'` on deterministic 2.5a/c/d/f/g/h allows for `INV-6` reporting.
 
 ### 3.5 src/py_ast_check.py Exact Security Contract (B5-B7, V2-B4, V2-M4, V2-M6, D4, D5)
 
@@ -403,8 +437,8 @@ Per `CLAUDE.md`, every slice follows strict RED -> GREEN -> REFACTOR using isola
 
 4. Slice 1b — `Invoke-ClassifyEngine` Zero-Diff Refactor + `$Ctx` at Step 0a + All-Stdin Gate, Wrapper Inheritance, Remote Peeling, & `P8` Fallback (F2, F3, F9, P2, P3, P6, P8):
    - Step 1 (pure refactor): Extract `Invoke-ClassifyEngine` in `Classifier.ps1`; verify zero diffs across the entire Slice 0 baseline before adding gate logic.
-   - Step 2 (gate, inheritance, remote peeling, & `P8`): Add `New-ResolveContext` (`HasStdinSource` covering pipes, `<<`, `<<<`, and `<`), automated `-Ctx` forwarding source-scan test, Step 0a Stdin-Consumer Gate (with script-operand check first P2, `--NoExit`/`-noe` P3, wrapper stdin inheritance P3, and ssh/docker exec/kubectl exec remote-sink peeling P6, and `STDIN_PROGRAM_SINKS` + `Source = 'structural'` rejection in Branch 7 `P8`), expanded `DATA_STDIN_CONSUMERS` (F9), and arbitration lockout (V2-B1, V4-B2).
-   - RED -> GREEN: R10-R14, V2-R1..V2-R8, V3-R3, V3-R8, V3-R12, V4-R1, V4-R2, V4-R2b, V5-R2 (`'echo hi' | bash ./evil.sh`, `'x' | sh /dev/stdin -> ask`), V5-R3 & V5-R3c/V5-R3d (`pwsh --noexit -Command 'Get-Date'`, `Get-Content .\evil.sh | bash -c bash`, `Get-Content .\evil.ps1 | pwsh -NoProfile -Command 'pwsh -NoProfile -' -> ask`; `Get-Content a.txt | bash -c 'wc -l'`, `'x' | pwsh -NoProfile -Command 'Get-Date' -> allow`), V5-R6 & V5-R6b (`'rm -rf ~/x' | ssh prod-host -> ask with IsRemote`; `ssh prod-host 'bash -s' <<'EOF'\nls -la; uname -a\nEOF` and `'uptime' | ssh prod-host -> allow`), **`V6-R1..V6-R5`** (`'clean' | diskpart`, `'process call create calc' | wmic`, `'advfirewall set allprofiles state off' | netsh`, `echo '!calc' | dc`, `echo 'puts [exec calc]' | tclsh`, `echo 'system("calc")' | irb`, `echo 'ls' | at now`, `C:\Windoes\win.ini' | Clear-Content` -> ask; `Get-content a.txt | Select-String foo` ->  allow), and trusted-interpreter stdin (`'println(1)' | groovy.bat -> ask`).
+   - Step 2 (gate, inheritance, remote peeling, & `P8`): Add `New-ResolveContext` (`HasStdinSource` covering pipes, `<<`, `<<<`, and `<`), automated `-Ctx` forwarding source-scan test, Step 0a Stdin-Consumer Gate (with script-operand check first P2, `--NoExit`/`-noe` P3, wrapper stdin inheritance P3, ssh/docker exec/kubectl exec remote-sink peeling P6, and `STDIN_PROGRAM_SINKS` + `Source = 'structural'` rejection in Branch 7 `P8`), expanded `DATA_STDIN_CONSUMERS` (F9), and arbitration lockout (V2-B1, V4-B2).
+   - RED -> GREEN: R10-R14, V2-R1..V2-R8, V3-R3, V3-R8, V3-R12, V4-R1, V4-R2, V4-R2b, V5-R2 (`'echo hi' | bash ./evil.sh`, `'x' | sh /dev/stdin -> ask`), V5-R3 & V5-R3c/V5-R3d (`pwsh --noexit -Command 'Get-Date'`, `Get-Content .\evil.sh | bash -c bash`, `Get-Content .\evil.ps1 | pwsh -NoProfile -Command 'pwsh -NoProfile -' -> ask`; `Get-Content a.txt | bash -c 'wc -l'`, `'x' | pwsh -NoProfile -Command 'Get-Date' -> allow`), V5-R6 & V5-R6b (`'rm -rf ~/x' | ssh prod-host -> ask with IsRemote`; `ssh prod-host 'bash -s' <<'EOF'\nls -la; uname -a\nEOF` and `'uptime' | ssh prod-host -> allow`), **`V6-R1..V6-R5`** (`'clean' | diskpart`, `'process call create calc' | wmic`, `'advfirewall set allprofiles state off' | netsh`, `echo '!calc' | dc`, `echo 'puts [exec calc]' | tclsh`, `echo 'system("calc")' | irb`, `echo 'ls' | at now`, `'C:\Windows\win.ini' | Clear-Content` -> ask; `Get-content a.txt | Select-String foo` ->  allow), and trusted-interpreter stdin (`'println(1)' | groovy.bat -> ask`).
 
 5. Slice 1c — Provider-Cmdlet Gate (P1), pwsh Positional Scripts (P2), xargs (P4), awk/sed (P5), ForEach-Object Binder, -lc Bundles, Brace Rule, Test-SafeAst, & Env/set (F4, F6, F7, F10):
    - Implement provider-path cmdlet write gate (P1), pwsh/powershell positional script rule (P2), StaticParameterBinder MemberName gate (F4), Expand-CommandWrapper (xargs replace-string & appended-interpreter taint P4 + ArgsFromStdin editable_delete guard) + closed-option -lc bundles (V4-M3), hardened Test-AwkSedSafety (`-e`/`-E`, `@f()`, regex-position/blanking, `sed -n -i` — P5), standalone-`{` brace rule (F7), hardened Test-SafeAst, Get-ParenGroupContents fix, and unified denied_env_vars_regex + Linux-path set (F10).
