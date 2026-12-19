@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 0.5 META-TESTS for the new TestRunner.ps1 assertion attributes
+     (reason-not-contains, subresult-count, subresult-no-tier,
+     subresult-matched-pattern, runtime="pwsh7|ps51").
+
+     This XML is deliberately built so that, ONCE the attributes are implemented,
+     exactly 5 cases FAIL under each runtime:
+       META-02  reason-not-contains="Remove-Item"  -> actual reason CONTAINS it (violation)
+       META-04  subresult-count="2"                 -> actual count 1 (violation)
+       META-06  subresult-no-tier="read_only"       -> actual tier read_only (violation)
+       META-08  subresult-matched-pattern="Nope"    -> actual MatchedPattern Get-Date (violation)
+       META-10  runtime="ps51" expected allow       -> fails ONLY under powershell.exe 5.1
+       META-11  runtime="pwsh7" expected allow      -> fails ONLY under pwsh 7
+     Expected per runtime: Total=10 Passed=5 Failed=5 (the other-runtime case is skipped
+     and excluded from Total). Before Slice 0.5 the attributes are ignored -> counts differ
+     and the meta assertions in Run-Tests.ps1 go RED.
+
+     Run with config.meta.json. -->
+<commands>
+  <category-group name="MetaRunnerChecks">
+
+    <test-case expected="allow" category="META-01-control" description="Get-Date allow control (no new attributes)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason-not-contains="Remove-Item" category="META-02-reason-not-contains-violation" description="reason-not-contains must catch a present substring">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Remove-Item C:\x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason-not-contains="zzz-not-present" category="META-03-reason-not-contains-ok" description="reason-not-contains passes when absent">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Remove-Item C:\x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" subresult-count="2" category="META-04-subresult-count-violation" description="subresult-count must catch a count mismatch">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" subresult-count="1" category="META-05-subresult-count-ok" description="subresult-count passes on exact count">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" subresult-no-tier="read_only" category="META-06-subresult-no-tier-violation" description="subresult-no-tier must catch a forbidden tier value">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" subresult-no-tier="(empty);unclassified" category="META-07-subresult-no-tier-ok" description="subresult-no-tier passes when forbidden tiers are absent">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" subresult-matched-pattern="Nope" category="META-08-subresult-matched-pattern-violation" description="subresult-matched-pattern must catch a mismatch">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" subresult-matched-pattern="Get-Date" category="META-09-subresult-matched-pattern-ok" description="subresult-matched-pattern passes on a match">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" runtime="ps51" category="META-10-runtime-ps51-only" description="runs and fails only under Windows PowerShell 5.1; skipped under pwsh 7">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Remove-Item C:\x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" runtime="pwsh7" category="META-11-runtime-pwsh7-only" description="runs and fails only under pwsh 7; skipped under Windows PowerShell 5.1">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Remove-Item C:\x]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

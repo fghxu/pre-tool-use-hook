@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 2 / M6 - legacy lowercase domain keys ("powershell"/"linux") and legacy
+     Linux.parameter_commands.git fallback. Run with config.legacy-lowercase.json. -->
+<commands>
+  <category-group name="LegacyLowercaseConfig">
+
+    <test-case expected="allow" category="LEG-01-LowercasePowerShellDomain" description="Get-Date allows with lowercase 'powershell' domain key" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="LEG-02-LowercaseLinuxDomain" description="ls allows with lowercase 'linux' domain key" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls -la]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="LEG-03-LegacyLinuxParamGitStatus" description="git status allows via legacy Linux.parameter_commands.git" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="LEG-04-LegacyLinuxParamGitLog" description="git log -1 allows via legacy Linux.parameter_commands.git" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="LEG-05-LegacyLinuxParamGitPush" description="git push origin main asks modifying via legacy parameter_commands" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git push origin main]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 3 (CWD shadowing) - run with config.json and -Cwd set to the runner's
+     shadow directory containing enum.py, re.cp313-win_amd64.pyd and json\__init__.py. -->
+<commands>
+  <category-group name="InlinePythonCwdShadow">
+
+    <test-case expected="ask" category="CWD-01-ShadowEnumPy" description="import pathlib with enum.py in CWD asks (shadows stdlib module) and is modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="shadows stdlib module" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+import pathlib
+'@ | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="CWD-02-TrailingIAfterDashIsArg" description="python - -I has -I as a script arg, not an interpreter flag; shadow scan still runs" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="shadows stdlib module" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+import json
+'@ | python - -I]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="CWD-03-IsolatedBIFlag" description="python -BI - isolates and allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+import json
+'@ | python -BI -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="CWD-04-IsolatedIFlag" description="python -I - isolates and allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+import json
+'@ | python -I -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="CWD-05-IsolatedPFlag" description="python -P - isolates (safe path mode) and allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+import json
+'@ | python -P -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="CWD-06-Form1Shadowed" description="python -c 'import json' with shadow files in CWD asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="shadows stdlib module" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import json']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="CWD-07-NoImportsSkipsScan" description="code with no import nodes skips the shadow scan and allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+print(1)
+'@ | python -]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

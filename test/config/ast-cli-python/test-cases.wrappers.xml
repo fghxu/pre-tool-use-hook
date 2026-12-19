@@ -1,0 +1,341 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 1c (Linux / wrappers) - Expand-CommandWrapper, closed-option -lc bundles,
+     awk/sed program gate (Test-AwkSedSafety), xargs replace/appended-interpreter taint,
+     provider-path cmdlet write gate, pwsh positional script rule.
+     Run with config.json + clean CWD under both runtimes. -->
+<commands>
+  <category-group name="WrappersAwkSedProvider">
+
+    <!-- A. General wrapper unwrapping -->
+    <test-case expected="ask" category="WR-01-EnvWrapperRm" description="env rm -rf /etc/nginx asks naming rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[env rm -rf /etc/nginx]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-02-EnvSplitString" description="env -S 'rm -rf /etc/nginx' asks naming rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[env -S 'rm -rf /etc/nginx']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-03-NohupRm" description="nohup rm -rf /etc/nginx asks naming rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[nohup rm -rf /etc/nginx]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-04-TimeoutRm" description="timeout 5 rm -rf /etc/nginx asks naming rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[timeout 5 rm -rf /etc/nginx]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-05-XargsRmArgsFromStdin" description="xargs rm -rf &lt; list.txt asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[xargs rm -rf < list.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-06-XargsBlocksEditableDelete" description="cat list.txt | xargs rm -f C:\temp\decoy.txt asks: ArgsFromStdin blocks editable_delete" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat list.txt | xargs rm -f C:\temp\decoy.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-07-BashScriptFile" description="bash ./evil.sh asks: shell script file execution not inspected" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="shell script file execution not inspected" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./evil.sh]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-08-ShScriptFile" description="sh ./evil.sh asks: shell script file execution not inspected" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="shell script file execution not inspected" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sh ./evil.sh]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-09-BashLcBundleDangerous" description="bash -lc 'rm -rf /etc/nginx' asks naming rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -lc 'rm -rf /etc/nginx']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-10-ShEcBundleDangerous" description="sh -ec 'rm -rf /etc/nginx' asks naming rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sh -ec 'rm -rf /etc/nginx']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-11-BashRcfileNotUnwrapped" description="bash --rcfile C:\temp\evil.sh -ic 'ls' asks: --rcfile is outside the closed option set" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash --rcfile C:\temp\evil.sh -ic 'ls']]></copilot-command>
+    </test-case>
+
+    <!-- B. PS-path & bundled -lc non-interference -->
+    <test-case expected="allow" category="WR-12-PsThenBashC" description="Get-ChildItem; bash -c 'ls -la' allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem; bash -c 'ls -la']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-13-PsThenShC" description="Get-ChildItem; sh -c 'ls -la' allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem; sh -c 'ls -la']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-14-BashLcSafe" description="bash -lc 'ls -la' allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -lc 'ls -la']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-15-BareEnv" description="bare env allows" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[env]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-16-PrintenvPath" description="printenv PATH allows" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[printenv PATH]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-17-CommandLookup" description="command -v git allows with read_only tier" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[command -v git]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-18-TimeoutGitStatus" description="timeout 5 git status allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[timeout 5 git status]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-19-XargsEchoSafe" description="xargs -n1 echo &lt; list.txt allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[xargs -n1 echo < list.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-20-BashDynamicCommand" description="Get-ChildItem; bash -c $cmd asks (dynamic -c)" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem; bash -c $cmd]]></copilot-command>
+    </test-case>
+
+    <!-- C. awk program gate -->
+    <test-case expected="ask" category="WR-21-AwkSystem" description="awk 'BEGIN{system(...)}' asks with awk-exec-or-write" subresult-matched-pattern="awk-exec-or-write" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk 'BEGIN{system("rm -rf /etc/nginx")}']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-22-AwkPipeGetline" description="awk &quot;rm&quot; | getline asks with awk-exec-or-write" subresult-matched-pattern="awk-exec-or-write" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk 'BEGIN{"rm" | getline}']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-23-AwkPrintRedirect" description="awk print &gt; file asks with awk-exec-or-write" subresult-matched-pattern="awk-exec-or-write" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk 'BEGIN{print "x" > "/etc/passwd"}']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-24-AwkProgramFile" description="awk -f prog.awk data asks: external script not inspected" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk -f prog.awk data]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-25-AwkExecFlag" description="awk -E prog.awk asks: extension flag not inspected" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk -E prog.awk]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-26-AwkDashESystem" description="awk -e 'BEGIN{system(&quot;calc&quot;)}' asks with awk-exec-or-write" subresult-matched-pattern="awk-exec-or-write" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk -e 'BEGIN{system("calc")}']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-27-AwkStringLiteralThenSystem" description="awk 'BEGIN{f=&quot;sys&quot;;system(&quot;calc&quot;);}' asks" subresult-matched-pattern="awk-exec-or-write" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk 'BEGIN{f="sys";system("calc");}']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-28-AwkDivisionThenSystem" description="awk division is not a regex literal; system still detected" subresult-matched-pattern="awk-exec-or-write" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk 'BEGIN{n = 4 / 2; system("calc"); m = 9 / 3}']]></copilot-command>
+    </test-case>
+
+    <!-- D. sed command gate -->
+    <test-case expected="ask" category="WR-29-SedExecCommand" description="sed -n '1e rm -rf /etc/nginx' notes.txt asks (e command)" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sed -n '1e rm -rf /etc/nginx' notes.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-30-SedSubstitutionE" description="sed 's/a/rm/e' f asks (s///e flag)" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sed 's/a/rm/e' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-31-SedWriteCommand" description="sed -n 'w /etc/passwd' f asks (w command)" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sed -n 'w /etc/passwd' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-32-SedInPlaceBundle" description="sed -ni 's/a/b/' f asks with MatchedPattern 'sed -i'" reason-not-contains="arbitration" subresult-matched-pattern="sed -i" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sed -ni 's/a/b/' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-33-SedDashNSeparateDashI" description="sed -n -i 's/a/b/' f asks with MatchedPattern 'sed -i'" reason-not-contains="arbitration" subresult-matched-pattern="sed -i" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sed -n -i 's/a/b/' f]]></copilot-command>
+    </test-case>
+
+    <!-- E. awk/sed allows -->
+    <test-case expected="allow" category="WR-34-AwkPrintAllow" description="awk '{print $1}' f allows with read_only tier" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk '{print $1}' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-35-AwkTernaryAllow" description="awk ternary and &gt; inside parens allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk '$3 > 100 {print ($1 > 0 ? $1 : 0)}' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-36-AwkRegexAndDivision" description="awk $1 ~ /err/ and $2 / 2 allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk '$1 ~ /err/ {print $2 / 2}' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-37-SedPrintRange" description="sed -n '1,5p' f allows" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sed -n '1,5p' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-38-SedSubstitutionG" description="sed 's/error/warn/g' f allows" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sed 's/error/warn/g' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-39-HeredocSedAllow" description="cat &lt;&lt;'EOF' | sed 's/a/b/' allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat <<'EOF' | sed 's/a/b/'
+error
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-40-AwkDashEAllow" description="awk -e '{print $1}' f allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk -e '{print $1}' f]]></copilot-command>
+    </test-case>
+
+    <!-- F. xargs replace-string / appended-interpreter taint -->
+    <test-case expected="ask" category="WR-41-XargsReplacePlaceholder" description="echo calc | xargs -I{} {} asks with xargs-stdin-args" reason-not-contains="arbitration" subresult-matched-pattern="xargs-stdin-args" subresult-reason-contains="xargs builds command or code from stdin" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo calc | xargs -I{} {}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-42-XargsReplaceInBashC" description="echo 'rm -rf /etc/nginx' | xargs -I{} bash -c '{}' asks with xargs-stdin-args" reason-not-contains="arbitration" subresult-matched-pattern="xargs-stdin-args" subresult-reason-contains="xargs builds command or code from stdin" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo 'rm -rf /etc/nginx' | xargs -I{} bash -c '{}']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-43-XargsAppendedInterpreter" description="echo evil.sh | xargs sh asks with xargs-stdin-args" reason-not-contains="arbitration" subresult-matched-pattern="xargs-stdin-args" subresult-reason-contains="xargs builds command or code from stdin" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo evil.sh | xargs sh]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-44-XargsWcAllow" description="cat files.txt | xargs -n1 wc -l allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat files.txt | xargs -n1 wc -l]]></copilot-command>
+    </test-case>
+
+    <!-- G. Provider-path cmdlet write gate (P1) -->
+    <test-case expected="ask" category="WR-45-SetContentFunctionProvider" description="Set-Content function:Get-Date 'x' asks with provider-write" reason-not-contains="arbitration" subresult-matched-pattern="provider-write" subresult-tier="modifying" subresult-reason-contains="provider write via cmdlet" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content function:Get-Date 'x']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-46-SetContentEnvDenied" description="Set-Content env:GIT_PAGER calc asks with provider-write" reason-not-contains="arbitration" subresult-matched-pattern="provider-write" subresult-tier="modifying" subresult-reason-contains="provider write via cmdlet" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content env:GIT_PAGER calc]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-47-ScQualifiedFunctionProvider" description="sc 'Microsoft.PowerShell.Core\\Function::Get-Date' 'x' asks with provider-write" reason-not-contains="arbitration" subresult-matched-pattern="provider-write" subresult-tier="modifying" subresult-reason-contains="provider write via cmdlet" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sc 'Microsoft.PowerShell.Core\Function::Get-Date' 'x']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-48-AddContentAliasProvider" description="Add-Content alias:x y asks with provider-write" reason-not-contains="arbitration" subresult-matched-pattern="provider-write" subresult-tier="modifying" subresult-reason-contains="provider write via cmdlet" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Add-Content alias:x y]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-49-SetContentEnvDeniedParameter" description="Set-Content -Path env:MY_FORBIDDEN_VAR -Value 1 asks with provider-write" reason-not-contains="arbitration" subresult-matched-pattern="provider-write" subresult-tier="modifying" subresult-reason-contains="provider write via cmdlet" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content -Path env:MY_FORBIDDEN_VAR -Value 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-50-SetContentEnvBenign" description="Set-Content env:PYTHONDONTWRITEBYTECODE 1 allows (literal env non-denied)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content env:PYTHONDONTWRITEBYTECODE 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-51-SetContentFileUnchanged" description="Set-Content .\\out.txt 'x' allows unchanged at normal strictness" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content .\out.txt 'x']]></copilot-command>
+    </test-case>
+
+    <!-- H. pwsh/powershell positional script rule -->
+    <test-case expected="ask" category="WR-52-PwshPositionalScript" description="pwsh -NoProfile .\\evil.ps1 asks: positional script not inspected" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="PowerShell script file execution not inspected" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile .\evil.ps1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-53-PipedPwshPositionalScript" description="'Get-Date' | pwsh -NoProfile .\\evil.ps1 asks: positional script guard first" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="PowerShell script file execution not inspected" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Get-Date' | pwsh -NoProfile .\evil.ps1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-54-PwshTrustedFile" description="pwsh -NoProfile -ep Bypass -File .\\src\\Run-AllTests.ps1 allows via trusted_program" reason-not-contains="arbitration" subresult-tier="trusted_program" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -ep Bypass -File .\src\Run-AllTests.ps1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-55-PwshDynamicCommand" description="pwsh -NoProfile -Command $dyn asks (unextracted dynamic command)" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -Command $dyn]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-56-PwshEncodedCommand" description="pwsh -EncodedCommand ZQBjAGgAbwA= asks (encoded command not inspected)" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -EncodedCommand ZQBjAGgAbwA=]]></copilot-command>
+    </test-case>
+
+    <!-- I. v6 P4/P5/P2/P1 gap-fills -->
+    <test-case expected="ask" category="WR-57-XargsReplacePythonC" description="echo x | xargs -I{} python -c '{}' asks with xargs-stdin-args (V5-R4)" reason-not-contains="arbitration" subresult-matched-pattern="xargs-stdin-args" subresult-reason-contains="xargs builds command or code from stdin" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo x | xargs -I{} python -c '{}']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-58-PowershellExePositionalScript" description="powershell.exe -NoProfile .\evil.ps1 asks: positional script not inspected (V5-R2b)" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="PowerShell script file execution not inspected" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[powershell.exe -NoProfile .\evil.ps1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-59-AwkIndirectCall" description="awk indirect @f() call is rejected after string blanking (V5-R5)" reason-not-contains="arbitration" subresult-matched-pattern="awk-exec-or-write" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk 'BEGIN{f="sys" "tem"; @f("calc")}']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="WR-60-SetContentDynamicEnvProvider" description="Set-Content &quot;env:$dyn&quot; 1 asks with provider-write (dynamic provider path, P1)" reason-not-contains="arbitration" subresult-matched-pattern="provider-write" subresult-tier="modifying" subresult-reason-contains="provider write via cmdlet" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content "env:$dyn" 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-61-SetContentEnvTempPathAllow" description="Set-Content &quot;$env:TEMP\f.txt&quot; x allows: $ expansion is a FileSystem path, not an env: provider write (V5-R1b)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Content "$env:TEMP\f.txt" x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-62-ScQueryAllowed" description="sc query w3svc stays allow: DOS sc query is not the PowerShell Set-Content alias provider write (V5-R1b)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sc query w3svc]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-63-XargsGrepPin" description="cat files.txt | xargs grep -l TODO allows (V5-R4b non-interference pin)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat files.txt | xargs grep -l TODO]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="WR-64-WrapperChainPin" description="env | printenv PATH | command -v git | timeout 5 git status allows (V5-R4b wrapper chain pin)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[env | printenv PATH | command -v git | timeout 5 git status]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

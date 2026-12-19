@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 2 / M6 - PowerShell-only fixture (no Linux, no CLI_Tools):
+     'linux'-routed commands must keep returning unknown domain: linux. -->
+<commands>
+  <category-group name="PsOnlyConfig">
+
+    <test-case expected="allow" category="PSO-01-PowerShellWorks" description="Get-Date allows in a PowerShell-only config" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PSO-02-LinuxUnknownDomain" description="git status returns unknown domain: linux when neither Linux nor CLI_Tools exists" reason-contains="unknown domain: linux" reason-not-contains="arbitration" subresult-tier="unknown_domain" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 1a - Get-CommandDomain, dual-view tokenization, smart quotes/backticks/lone &,
+     trusted-program pins, parenthesized command groups. Run with config.json + clean CWD. -->
+<commands>
+  <category-group name="DomainAndTokenizer">
+
+    <test-case expected="allow" category="DOM-01-WriteHostNoSpace" description="Write-Host(&quot;hi&quot;) routes powershell and read-only allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Write-Host("hi")]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-02-ParenGetDate" description="(Get-Date).Year routes powershell and allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[(Get-Date).Year]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-03-BracedGetChildItem" description="{Get-ChildItem} routes powershell and allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[{Get-ChildItem}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-04-SemicolonNoSpace" description="Get-Date;Get-Location routes powershell and allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date;Get-Location]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-06-DockerComposePsFile" description="docker-compose.ps has an extension -> not a PS cmdlet -> unknown ask" reason-contains="unknown command">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[docker-compose.ps]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-07-HyphenatedBinary" description="memo-companion lowercase hyphenated -> not a PS cmdlet -> unknown ask" reason-contains="unknown command">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[memo-companion]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-08-ScriptLookalike" description="restore-copilot-chat.ps1 is a filename -> not a PS cmdlet -> unknown ask" reason-contains="unknown command">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[restore-copilot-chat.ps1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-09-ExeLookalike" description="Get-Data.exe has an extension -> rejected by Test-IsPowerShellCmdletName" reason-contains="unknown command">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Data.exe]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-10-LowercaseRealCmdlet" description="convertfrom-json lowercase still matches the static verb set" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[convertfrom-json]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-11-LowercasePseudoVerb" description="format-table -autosize lowercase routes powershell" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[format-table -autosize]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-12-LowercaseForEachObject" description="foreach-object { $_.Name } routes powershell via $_ marker" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[foreach-object { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-13-PascalCaseUnknown" description="Frobnicate-Widget routes powershell -> unregistered PowerShell verb" reason-contains="unregistered PowerShell verb" subresult-tier="unregistered_verb" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Frobnicate-Widget -Name x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-14-MidChainIex" description="Get-Date; iex $code - leaf hits explicit Invoke-Expression modifying rule" subresult-matched-pattern="Invoke-Expression" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date; iex $code]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-15-MidChainSal" description="Get-Date; sal gd Remove-Item - leaf hits explicit Set-Alias modifying rule" subresult-matched-pattern="Set-Alias" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date; sal gd Remove-Item]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-18-AwsSingleWithUnderscoreVar" description="aws describe-permission-set with --permission-set-arn $_ stays one aws_cli command" subresult-matched-pattern="describe-" subresult-tier="read_only" subresult-count="1" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[aws sso-admin describe-permission-set --permission-set-arn $_]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-19-AwsPipedToForEachObject" description="aws | ForEach-Object { $_ } routes the block powershell and the aws leaf aws_cli" subresult-matched-pattern="describe-" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[aws ec2 describe-instances | ForEach-Object { $_ }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-21-IcaclsDosSovereignty" description="icacls (OI)(CI) parens are not extracted as commands" subresult-matched-pattern="icacls" subresult-tier="modifying" subresult-count="1" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[icacls C:\x /grant Users:(OI)(CI)F]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-22-SmartQuoteHidesRemoveItem" description="curly smart quotes diverge between bash/PS views -> ask naming Remove-Item" reason-contains="Remove-Item" reason-not-contains="arbitration" subresult-matched-pattern="Remove-Item" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git log --grep=‘x’;Remove-Item C:\temp\x -Recurse;’]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-23-SmartQuotePythonC" description="smart quote in python -c argument must not inline-certify and must surface Remove-Item" reason-contains="Remove-Item" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'print(1) #’;Remove-Item C:\temp\x -Recurse;']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-24-BacktickEscape" description="PS backtick escape divergence surfaces Remove-Item" reason-contains="Remove-Item" reason-not-contains="arbitration" subresult-matched-pattern="Remove-Item" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git log --grep=a`b; Remove-Item C:\temp\x -Recurse]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-25-BashEscapedQuote" description="bash backslash-escaped quote divergence surfaces rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git log --grep=a\'b; rm -rf /etc/nginx]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-26-LoneAmpersand-rm" description="lone &amp; background separator must not hide rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status & rm -rf /etc/nginx]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-27-LoneAmpersand-RemoveItem" description="lone &amp; background separator must not hide Remove-Item" reason-contains="Remove-Item" reason-not-contains="arbitration" subresult-matched-pattern="Remove-Item" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git log -1 & Remove-Item C:\temp\x -Recurse]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-28-TrustedProgramPin" description="&amp; trusted src .ps1 stays a single trusted_program subresult" subresult-tier="trusted_program" subresult-count="1" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[& 'C:\git\cc\pre-tool-use-hook\src\Run-AllTests.ps1' -Filter x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-29-LeadingAmpUntrusted" description="&amp; 'C:\\tools\\x.exe' --version stays one asking command" reason-not-contains="stdin-consumer-gate" subresult-count="1" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[& 'C:\tools\x.exe' --version]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-30-DotSourcePin" description=". .\\script.ps1 stays one asking command (drilldown off)" subresult-count="1" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[. .\script.ps1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-31-CmdFdRedirectPin" description="cmd 2&gt;&amp;1 unchanged (ask) and not a stdin-consumer gate ask" reason-not-contains="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cmd 2>&1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-32-LsAndGtRedirect" description="ls &gt; out.txt in clean CWD stays allow" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls &> out.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-33-EchoAndAnd" description="echo a &amp;&amp; echo b stays allow" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo a && echo b]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-34-FindExecPin" description="find -exec unchanged (ask) and not a stdin-consumer gate ask" reason-not-contains="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[find . -name '*.log' -exec grep -l x {} \;]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-35-AwkPrintPin" description="awk '{print $1}' f stays allow" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[awk '{print $1}' f]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-37-ParenGroupOne" description="one parenthesized aws group is enumerated and allowed" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[aws ec2 describe-instances --filters (aws sts get-caller-identity)]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="DOM-38-ParenGroupTwo" description="two parenthesized aws groups are both enumerated; delete-user asks" reason-contains="delete-" subresult-tier="modifying" subresult-reason-contains="delete-user" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[aws ec2 describe-instances --filters (aws sts get-caller-identity) --x (aws iam delete-user --user-name bob)]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-39-ParenGroupNested" description="nested parenthesized aws group is enumerated and allowed" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[aws ec2 describe-instances --filters ((aws sts get-caller-identity))]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

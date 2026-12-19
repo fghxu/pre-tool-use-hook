@@ -1,0 +1,1725 @@
+{
+  "version": "1.0",
+  "description": "TEST FIXTURE (Slice 2) - config.json plus hardened git parameter_commands using position=global / match=regex_outside / case_sensitive_param.",
+  "global_modifying_strictness": "normal",
+  "trusted_pattern": [],
+  "untrusted_pattern": [],
+  "trusted_programs": [
+    "groovy.bat"
+  ],
+  "trusted_programs_regex": [
+    "src\\\\.*\\.ps1$"
+  ],
+  "llm_second_opinion": {
+    "enabled": false
+  },
+  "llm_third_opinion": {
+    "enabled": false
+  },
+  "ask_notification": {
+    "enabled": false
+  },
+  "script_drilldown": {
+    "enabled": false
+  },
+  "workspace_roots": {
+    "enabled": false,
+    "discover": [],
+    "paths": []
+  },
+  "intercept_tool_name": [
+    "Bash",
+    "PowerShell",
+    "run_in_terminal"
+  ],
+  "tool_name_mapping": {
+    "Bash": "tool_input.command",
+    "PowerShell": "tool_input.command",
+    "run_in_terminal": "tool_input.command"
+  },
+  "path_tool_mapping": {},
+  "ignore_tool_name": [],
+  "editable_paths": {
+    "linux": [
+      "/tmp/"
+    ],
+    "windows": [
+      "C:\\\\temp\\\\"
+    ]
+  },
+  "system_paths": {
+    "linux": [
+      "/etc/",
+      "/var/",
+      "/usr/"
+    ],
+    "windows": [
+      "[A-Za-z]:\\\\Windows\\\\",
+      "[A-Za-z]:\\\\Program Files\\\\"
+    ]
+  },
+  "known_command_prefixes": [
+    "docker",
+    "docker-compose",
+    "kubectl",
+    "helm",
+    "terraform",
+    "aws",
+    "git",
+    "python",
+    "python3",
+    "py",
+    "curl",
+    "wget",
+    "ssh",
+    "ssh-keyscan",
+    "scp",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "bash",
+    "sh",
+    "ls",
+    "cat",
+    "grep",
+    "sed",
+    "awk",
+    "echo",
+    "rm",
+    "mv",
+    "cp",
+    "chmod",
+    "icacls",
+    "findstr",
+    "dir",
+    "del",
+    "type",
+    "gh",
+    "javap",
+    "gradlew",
+    "adb",
+    "command",
+    "timeout",
+    "xargs",
+    "nohup",
+    "env",
+    "printenv"
+  ],
+  "safe_expressions": {
+    "description": "dotnet method/static allowlists plus the new member_name_allowlist, denied_env_vars_regex and python checker contract.",
+    "dotnet_method_allowlist": [
+      "ReadAllText",
+      "ReadAllLines",
+      "ReadLines",
+      "OpenRead",
+      "Substring",
+      "Split",
+      "Replace",
+      "ToString",
+      "ToUpper",
+      "ToLower",
+      "Trim",
+      "TrimStart",
+      "TrimEnd",
+      "Contains",
+      "StartsWith",
+      "EndsWith",
+      "IndexOf",
+      "LastIndexOf",
+      "PadLeft",
+      "PadRight",
+      "Max",
+      "Min",
+      "Abs",
+      "Round",
+      "Floor",
+      "Ceiling",
+      "Sqrt",
+      "Pow",
+      "Compare",
+      "Equals",
+      "GetHashCode",
+      "GetType",
+      "Where",
+      "ForEach",
+      "ToCharArray",
+      "ToLowerInvariant",
+      "ToUpperInvariant",
+      "Normalize",
+      "CompareTo",
+      "Clone",
+      "Join",
+      "GetEnumerator",
+      "ContainsKey",
+      "ContainsValue",
+      "TryGetValue",
+      "GetRange",
+      "AsReadOnly",
+      "BinarySearch",
+      "Find",
+      "FindAll",
+      "FindIndex",
+      "FindLast",
+      "FindLastIndex",
+      "Exists",
+      "TrueForAll",
+      "ConvertAll",
+      "Peek",
+      "GetValue",
+      "GetLength",
+      "GetLongLength",
+      "GetLowerBound",
+      "GetUpperBound",
+      "ToArray",
+      "GetFiles",
+      "GetDirectories",
+      "GetFileSystemInfos",
+      "EnumerateFiles",
+      "EnumerateDirectories",
+      "EnumerateFileSystemInfos",
+      "AddDays",
+      "AddHours",
+      "AddMinutes",
+      "AddSeconds",
+      "AddMilliseconds",
+      "AddMicroseconds",
+      "AddTicks",
+      "AddMonths",
+      "AddYears",
+      "Subtract",
+      "ToUniversalTime",
+      "ToLocalTime",
+      "ToShortDateString",
+      "ToLongDateString",
+      "ToShortTimeString",
+      "ToLongTimeString",
+      "ToOADate",
+      "ToBinary",
+      "Negate",
+      "Duration",
+      "GetBytes",
+      "GetString",
+      "GetChars",
+      "GetByteCount",
+      "GetCharCount",
+      "GetNetworkCredential",
+      "GetMaxByteCount",
+      "GetMaxCharCount",
+      "GetEncoder",
+      "GetDecoder",
+      "Match",
+      "Matches",
+      "IsMatch",
+      "SelectNodes",
+      "SelectSingleNode",
+      "GetElementsByTagName",
+      "GetElementById",
+      "ReadLine",
+      "ReadToEnd",
+      "Next",
+      "NextDouble",
+      "GetTypeCode"
+    ],
+    "dotnet_static_method_allowlist": [
+      "guid::NewGuid"
+    ],
+    "dotnet_static_method_allowlist_regex": [
+      "^(regex|system\\.text\\.regularexpressions\\.regex)::(match(es)?|ismatch|replace|split|escape|unescape)$",
+      "^(system\\.)?(math|convert|bitconverter|string)::\\w+$",
+      "^(system\\.io\\.)?path::\\w+$",
+      "^system\\.(uri|datetime|datetimeoffset|timespan|version|guid|enum|net\\.ipaddress)::\\w+$",
+      "^system\\.(text\\.encoding|linq\\.enumerable)::\\w+$",
+      "^(system\\.)?(int32|int|int64|long|int16|short|uint32|uint|uint64|ulong|uint16|ushort|single|float|double|decimal|byte|sbyte|char|boolean|bool)::\\w+$",
+      "^(system\\.io\\.)?file::(read\\w*|openread|opentext|exists|get\\w*)$",
+      "^(system\\.io\\.)?directory::(get|enumerate|exists)\\w*$",
+      "^(system\\.)?environment::(get|expand)\\w*$",
+      "^(system\\.)?array::(binarysearch|indexof|lastindexof|find\\w*|exists|trueforall|convertall|empty|asreadonly)$",
+      "^(system\\.)?console::read\\w*$",
+      "^\\w[\\w.]*::(try)?parse\\w*$",
+      "^\\w[\\w.]*::get\\w*$",
+      "^\\w[\\w.]*::is\\w*$",
+      "^\\w[\\w.]*::to\\w*$",
+      "^\\w[\\w.]*::from\\w*$"
+    ],
+    "dotnet_static_method_denylist": [
+      "gettempfilename",
+      "getobject",
+      "intern"
+    ],
+    "dotnet_static_method_denylist_regex": [
+      "^[\\w.]*isolatedstoragefile::get\\w*$",
+      "^[\\w.]*marshal::get\\w*$"
+    ],
+    "member_name_allowlist": [
+      "Name",
+      "Count",
+      "Length",
+      "FullName",
+      "Mode"
+    ],
+    "denied_env_vars_regex": [
+      "^MY_FORBIDDEN_VAR$"
+    ],
+    "python": {
+      "enabled": true,
+      "require_isolated": false,
+      "executable": "",
+      "trusted_interpreters": [],
+      "timeout_ms": 1500,
+      "max_code_bytes": 32768,
+      "max_checks_per_command": 4,
+      "allowed_modules": [
+        "ast",
+        "base64",
+        "binascii",
+        "bisect",
+        "collections",
+        "copy",
+        "csv",
+        "datetime",
+        "decimal",
+        "difflib",
+        "fnmatch",
+        "fractions",
+        "functools",
+        "glob",
+        "gzip",
+        "hashlib",
+        "hmac",
+        "html",
+        "importlib.metadata",
+        "io",
+        "ipaddress",
+        "itertools",
+        "json",
+        "math",
+        "ntpath",
+        "operator",
+        "os",
+        "os.path",
+        "pathlib",
+        "platform",
+        "posixpath",
+        "pprint",
+        "re",
+        "shlex",
+        "shutil",
+        "stat",
+        "string",
+        "struct",
+        "sys",
+        "textwrap",
+        "time",
+        "tomllib",
+        "unicodedata",
+        "urllib.parse",
+        "uuid",
+        "xml.etree.ElementTree",
+        "zlib"
+      ],
+      "allowed_calls_extra": [],
+      "denied_calls": []
+    }
+  },
+  "commands": {
+    "DOS_CMD": {
+      "modifying_strictness": "normal",
+      "description": "DOS / Windows CMD commands",
+      "read_only": [
+        {
+          "name": "dir",
+          "patterns": [
+            "dir *",
+            "dir"
+          ],
+          "description": "List directory contents"
+        },
+        {
+          "name": "type",
+          "patterns": [
+            "type *"
+          ],
+          "description": "Display file contents"
+        },
+        {
+          "name": "findstr",
+          "patterns": [
+            "findstr *"
+          ],
+          "description": "Search for strings in files"
+        },
+        {
+          "name": "hostname",
+          "patterns": [
+            "hostname"
+          ],
+          "description": "Display hostname"
+        },
+        {
+          "name": "set",
+          "patterns": [
+            "set",
+            "set *"
+          ],
+          "description": "Display environment variables"
+        }
+      ],
+      "strictness_gated": [
+        {
+          "name": "mkdir",
+          "patterns": [
+            "mkdir *",
+            "md *"
+          ],
+          "risk": "low",
+          "description": "Create directory"
+        }
+      ],
+      "modifying": [
+        {
+          "name": "del",
+          "patterns": [
+            "del *",
+            "erase *"
+          ],
+          "risk": "high",
+          "description": "Delete files"
+        },
+        {
+          "name": "icacls",
+          "patterns": [
+            "icacls *"
+          ],
+          "risk": "high",
+          "description": "Modify file ACLs"
+        }
+      ]
+    },
+    "PowerShell": {
+      "modifying_strictness": "normal",
+      "description": "PowerShell cmdlets used by the ast-cli-python fixture",
+      "read_only_verbs": [
+        "Get-*"
+      ],
+      "modifying_verbs": {
+        "high": [
+          "Remove-*",
+          "Stop-*",
+          "Clear-*"
+        ],
+        "medium": [],
+        "low": []
+      },
+      "read_only": [
+        {
+          "name": "Get-Date",
+          "patterns": [
+            "Get-Date*"
+          ]
+        },
+        {
+          "name": "Get-Location",
+          "patterns": [
+            "Get-Location*",
+            "pwd*"
+          ]
+        },
+        {
+          "name": "Get-ChildItem",
+          "patterns": [
+            "Get-ChildItem*",
+            "gci*"
+          ]
+        },
+        {
+          "name": "Get-Content",
+          "patterns": [
+            "Get-Content*",
+            "gc*"
+          ]
+        },
+        {
+          "name": "Get-Item",
+          "patterns": [
+            "Get-Item*",
+            "gi*"
+          ]
+        },
+        {
+          "name": "Get-Process",
+          "patterns": [
+            "Get-Process*",
+            "gps*"
+          ]
+        },
+        {
+          "name": "Get-Service",
+          "patterns": [
+            "Get-Service*",
+            "gsv*"
+          ]
+        },
+        {
+          "name": "Get-Member",
+          "patterns": [
+            "Get-Member*",
+            "gm*"
+          ]
+        },
+        {
+          "name": "Get-Unique",
+          "patterns": [
+            "Get-Unique*"
+          ]
+        },
+        {
+          "name": "Select-Object",
+          "patterns": [
+            "Select-Object*"
+          ]
+        },
+        {
+          "name": "ForEach-Object",
+          "patterns": [
+            "ForEach-Object*"
+          ]
+        },
+        {
+          "name": "Where-Object",
+          "patterns": [
+            "Where-Object*"
+          ]
+        },
+        {
+          "name": "Sort-Object",
+          "patterns": [
+            "Sort-Object*"
+          ]
+        },
+        {
+          "name": "Group-Object",
+          "patterns": [
+            "Group-Object*"
+          ]
+        },
+        {
+          "name": "Measure-Object",
+          "patterns": [
+            "Measure-Object*"
+          ]
+        },
+        {
+          "name": "Format-Table",
+          "patterns": [
+            "Format-Table*",
+            "ft*"
+          ]
+        },
+        {
+          "name": "Format-List",
+          "patterns": [
+            "Format-List*",
+            "fl*"
+          ]
+        },
+        {
+          "name": "ConvertFrom-Json",
+          "patterns": [
+            "ConvertFrom-Json*"
+          ]
+        },
+        {
+          "name": "ConvertTo-Json",
+          "patterns": [
+            "ConvertTo-Json*"
+          ]
+        },
+        {
+          "name": "Write-Output",
+          "patterns": [
+            "Write-Output*",
+            "echo*",
+            "write*"
+          ]
+        },
+        {
+          "name": "Write-Host",
+          "patterns": [
+            "Write-Host*"
+          ]
+        },
+        {
+          "name": "Invoke-Command",
+          "patterns": [
+            "Invoke-Command*",
+            "icm*"
+          ]
+        },
+        {
+          "name": "Set-Location",
+          "patterns": [
+            "Set-Location*",
+            "sl*"
+          ]
+        },
+        {
+          "name": "Push-Location",
+          "patterns": [
+            "Push-Location*"
+          ]
+        },
+        {
+          "name": "Pop-Location",
+          "patterns": [
+            "Pop-Location*"
+          ]
+        },
+        {
+          "name": "Set-Variable",
+          "patterns": [
+            "Set-Variable*",
+            "sv*"
+          ]
+        },
+        {
+          "name": "Clear-Variable",
+          "patterns": [
+            "Clear-Variable*",
+            "clv*"
+          ]
+        },
+        {
+          "name": "Remove-Variable",
+          "patterns": [
+            "Remove-Variable*",
+            "rv*"
+          ]
+        },
+        {
+          "name": "Out-Host",
+          "patterns": [
+            "Out-Host*",
+            "oh*"
+          ]
+        },
+        {
+          "name": "pwsh",
+          "patterns": [
+            "pwsh(?:.exe)? *",
+            "pwsh",
+            "powershell(?:.exe)? *",
+            "powershell"
+          ]
+        }
+      ],
+      "strictness_gated": [
+        {
+          "name": "Set-Content",
+          "patterns": [
+            "Set-Content *",
+            "sc *"
+          ],
+          "risk": "low",
+          "description": "Write file content"
+        },
+        {
+          "name": "Add-Content",
+          "patterns": [
+            "Add-Content *",
+            "ac *"
+          ],
+          "risk": "low",
+          "description": "Append file content"
+        },
+        {
+          "name": "Set-Item",
+          "patterns": [
+            "Set-Item *",
+            "si *"
+          ],
+          "risk": "low",
+          "description": "Set item"
+        },
+        {
+          "name": "New-Item",
+          "patterns": [
+            "New-Item *",
+            "ni *"
+          ],
+          "risk": "low",
+          "description": "Create item"
+        },
+        {
+          "name": "Out-File",
+          "patterns": [
+            "Out-File *"
+          ],
+          "risk": "low",
+          "description": "Write to file"
+        },
+        {
+          "name": "Copy-Item",
+          "patterns": [
+            "Copy-Item *",
+            "copy *",
+            "cp *"
+          ],
+          "risk": "low",
+          "description": "Copy item"
+        },
+        {
+          "name": "Move-Item",
+          "patterns": [
+            "Move-Item *",
+            "move *",
+            "mv *"
+          ],
+          "risk": "low",
+          "description": "Move item"
+        },
+        {
+          "name": "Rename-Item",
+          "patterns": [
+            "Rename-Item *",
+            "ren *"
+          ],
+          "risk": "low",
+          "description": "Rename item"
+        }
+      ],
+      "modifying": [
+        {
+          "name": "Remove-Item",
+          "patterns": [
+            "Remove-Item *",
+            "Remove-Item",
+            "rm *",
+            "del *",
+            "ri *"
+          ],
+          "risk": "high",
+          "description": "Remove files/directories"
+        },
+        {
+          "name": "Stop-Service",
+          "patterns": [
+            "Stop-Service *"
+          ],
+          "risk": "medium",
+          "description": "Stop service"
+        },
+        {
+          "name": "Stop-Process",
+          "patterns": [
+            "Stop-Process *",
+            "kill *",
+            "spps *"
+          ],
+          "risk": "high",
+          "description": "Stop process"
+        },
+        {
+          "name": "Invoke-Expression",
+          "patterns": [
+            "^Invoke-Expression\\b.*",
+            "^iex\\b.*"
+          ],
+          "risk": "high",
+          "description": "Evaluate expression"
+        },
+        {
+          "name": "Set-Alias",
+          "patterns": [
+            "^Set-Alias\\b.*",
+            "^sal\\b.*",
+            "^New-Alias\\b.*",
+            "^nal\\b.*"
+          ],
+          "risk": "high",
+          "description": "Create/overwrite command alias"
+        }
+      ]
+    },
+    "Linux": {
+      "modifying_strictness": "normal",
+      "description": "POSIX / Linux commands",
+      "read_only": [
+        {
+          "name": "ls",
+          "patterns": [
+            "ls *",
+            "ls"
+          ]
+        },
+        {
+          "name": "cat",
+          "patterns": [
+            "cat *",
+            "cat"
+          ]
+        },
+        {
+          "name": "head",
+          "patterns": [
+            "head *"
+          ]
+        },
+        {
+          "name": "tail",
+          "patterns": [
+            "tail *"
+          ]
+        },
+        {
+          "name": "grep",
+          "patterns": [
+            "grep *"
+          ]
+        },
+        {
+          "name": "egrep",
+          "patterns": [
+            "egrep *"
+          ]
+        },
+        {
+          "name": "rg",
+          "patterns": [
+            "rg *",
+            "rg"
+          ]
+        },
+        {
+          "name": "awk",
+          "patterns": [
+            "awk *",
+            "gawk *"
+          ]
+        },
+        {
+          "name": "sort",
+          "patterns": [
+            "sort *",
+            "sort"
+          ]
+        },
+        {
+          "name": "sed",
+          "patterns": [
+            "sed (?!-i|--in-place).*"
+          ]
+        },
+        {
+          "name": "uniq",
+          "patterns": [
+            "uniq *",
+            "uniq"
+          ]
+        },
+        {
+          "name": "jq",
+          "patterns": [
+            "jq *"
+          ]
+        },
+        {
+          "name": "wc",
+          "patterns": [
+            "wc *"
+          ]
+        },
+        {
+          "name": "echo",
+          "patterns": [
+            "echo *",
+            "echo"
+          ]
+        },
+        {
+          "name": "printf",
+          "patterns": [
+            "printf *"
+          ]
+        },
+        {
+          "name": "find",
+          "patterns": [
+            "find (?!.*-exec|.*-delete|.*-ok).*"
+          ]
+        },
+        {
+          "name": "bash",
+          "patterns": [
+            "^bash$"
+          ]
+        },
+        {
+          "name": "sh",
+          "patterns": [
+            "^sh$"
+          ]
+        },
+        {
+          "name": "env",
+          "patterns": [
+            "^env$"
+          ]
+        },
+        {
+          "name": "printenv",
+          "patterns": [
+            "printenv *",
+            "^printenv$"
+          ]
+        },
+        {
+          "name": "cd",
+          "patterns": [
+            "cd *",
+            "cd"
+          ]
+        },
+        {
+          "name": "pwd",
+          "patterns": [
+            "pwd"
+          ]
+        },
+        {
+          "name": "sleep",
+          "patterns": [
+            "sleep *"
+          ]
+        },
+        {
+          "name": "true",
+          "patterns": [
+            "true"
+          ]
+        },
+        {
+          "name": "date",
+          "patterns": [
+            "date"
+          ]
+        },
+        {
+          "name": "uptime",
+          "patterns": [
+            "uptime"
+          ]
+        },
+        {
+          "name": "whoami",
+          "patterns": [
+            "whoami"
+          ]
+        },
+        {
+          "name": "uname",
+          "patterns": [
+            "uname *",
+            "uname"
+          ]
+        },
+        {
+          "name": "which",
+          "patterns": [
+            "which *"
+          ]
+        },
+        {
+          "name": "diff",
+          "patterns": [
+            "diff *"
+          ]
+        },
+        {
+          "name": "file",
+          "patterns": [
+            "file *"
+          ]
+        },
+        {
+          "name": "stat",
+          "patterns": [
+            "stat *"
+          ]
+        },
+        {
+          "name": "less",
+          "patterns": [
+            "less *"
+          ]
+        },
+        {
+          "name": "id",
+          "patterns": [
+            "id *",
+            "id"
+          ]
+        },
+        {
+          "name": "hostname",
+          "patterns": [
+            "hostname",
+            "hostname *"
+          ]
+        }
+      ],
+      "strictness_gated": [
+        {
+          "name": "mkdir",
+          "patterns": [
+            "mkdir *"
+          ],
+          "risk": "low"
+        }
+      ],
+      "modifying": [
+        {
+          "name": "rm",
+          "patterns": [
+            "rm *"
+          ],
+          "risk": "high"
+        },
+        {
+          "name": "mv",
+          "patterns": [
+            "mv *"
+          ],
+          "risk": "medium"
+        },
+        {
+          "name": "cp",
+          "patterns": [
+            "cp *"
+          ],
+          "risk": "medium"
+        },
+        {
+          "name": "chmod",
+          "patterns": [
+            "chmod *"
+          ],
+          "risk": "high"
+        },
+        {
+          "name": "chown",
+          "patterns": [
+            "chown *"
+          ],
+          "risk": "high"
+        },
+        {
+          "name": "tee",
+          "patterns": [
+            "tee *"
+          ],
+          "risk": "medium"
+        },
+        {
+          "name": "sed -i",
+          "patterns": [
+            "sed -i*",
+            "sed --in-place*"
+          ],
+          "risk": "medium"
+        }
+      ]
+    },
+    "CLI_Tools": {
+      "modifying_strictness": "normal",
+      "description": "Cross-platform CLI executables (git, python, curl, docker, kubectl, helm, terraform, gh, ssh-keyscan, ...)",
+      "read_only": [
+        {
+          "name": "ssh-keyscan",
+          "patterns": [
+            "ssh-keyscan *"
+          ],
+          "description": "Collect SSH public host keys"
+        },
+        {
+          "name": "docker ps",
+          "patterns": [
+            "docker ps *",
+            "docker ps"
+          ],
+          "description": "List containers"
+        },
+        {
+          "name": "docker inspect",
+          "patterns": [
+            "docker inspect *"
+          ],
+          "description": "Inspect container"
+        },
+        {
+          "name": "docker logs",
+          "patterns": [
+            "docker logs *"
+          ],
+          "description": "Show container logs"
+        },
+        {
+          "name": "docker images",
+          "patterns": [
+            "docker images *",
+            "docker images"
+          ],
+          "description": "List images"
+        },
+        {
+          "name": "kubectl get",
+          "patterns": [
+            "kubectl get *"
+          ],
+          "description": "Get resources"
+        },
+        {
+          "name": "kubectl describe",
+          "patterns": [
+            "kubectl describe *"
+          ],
+          "description": "Describe resources"
+        },
+        {
+          "name": "kubectl logs",
+          "patterns": [
+            "kubectl logs *"
+          ],
+          "description": "Show pod logs"
+        },
+        {
+          "name": "helm list",
+          "patterns": [
+            "helm list *",
+            "helm ls *",
+            "helm list",
+            "helm ls"
+          ],
+          "description": "List releases"
+        },
+        {
+          "name": "helm status",
+          "patterns": [
+            "helm status *"
+          ],
+          "description": "Release status"
+        },
+        {
+          "name": "terraform plan",
+          "patterns": [
+            "terraform plan *",
+            "terraform plan"
+          ],
+          "description": "Terraform plan (dry run)"
+        },
+        {
+          "name": "terraform state list",
+          "patterns": [
+            "terraform state list *",
+            "terraform state list"
+          ],
+          "description": "List state resources"
+        },
+        {
+          "name": "gh pr list",
+          "patterns": [
+            "gh pr list *",
+            "gh pr list"
+          ],
+          "description": "List pull requests"
+        },
+        {
+          "name": "gh repo view",
+          "patterns": [
+            "gh repo view *"
+          ],
+          "description": "View repository"
+        },
+        {
+          "name": "javap",
+          "patterns": [
+            "javap *",
+            "javap"
+          ],
+          "description": "Disassemble class files"
+        },
+        {
+          "name": "adb devices",
+          "patterns": [
+            "adb devices *",
+            "adb devices"
+          ],
+          "description": "List adb devices"
+        }
+      ],
+      "strictness_gated": [
+        {
+          "name": "gradlew",
+          "patterns": [
+            "[.][/\\\\]gradlew",
+            "gradlew *",
+            "gradlew"
+          ],
+          "risk": "low",
+          "description": "Gradle wrapper"
+        },
+        {
+          "name": "adb install",
+          "patterns": [
+            "adb install *"
+          ],
+          "risk": "low",
+          "description": "Install APK"
+        }
+      ],
+      "modifying": [
+        {
+          "name": "docker rm",
+          "patterns": [
+            "docker rm *"
+          ],
+          "risk": "medium",
+          "description": "Remove container"
+        },
+        {
+          "name": "kubectl delete",
+          "patterns": [
+            "kubectl delete *"
+          ],
+          "risk": "high",
+          "description": "Delete resources"
+        },
+        {
+          "name": "helm uninstall",
+          "patterns": [
+            "helm uninstall *",
+            "helm delete *"
+          ],
+          "risk": "high",
+          "description": "Uninstall release"
+        },
+        {
+          "name": "terraform destroy",
+          "patterns": [
+            "terraform destroy *",
+            "terraform destroy"
+          ],
+          "risk": "high",
+          "description": "Destroy infrastructure"
+        },
+        {
+          "name": "terraform apply",
+          "patterns": [
+            "terraform apply *",
+            "terraform apply"
+          ],
+          "risk": "medium",
+          "description": "Apply infrastructure"
+        },
+        {
+          "name": "gh pr merge",
+          "patterns": [
+            "gh pr merge*"
+          ],
+          "risk": "medium",
+          "description": "Merge pull request"
+        },
+        {
+          "name": "gh pr create",
+          "patterns": [
+            "gh pr create*"
+          ],
+          "risk": "medium",
+          "description": "Create pull request"
+        }
+      ],
+      "parameter_commands": {
+        "curl": {
+          "rules": [
+            {
+              "param": "-X",
+              "match": "values",
+              "values": [
+                "GET",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "param": "-X",
+              "match": "values",
+              "values": [
+                "POST",
+                "PUT",
+                "PATCH"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "param": "-X",
+              "match": "values",
+              "values": [
+                "DELETE"
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "param": [
+                "-d",
+                "--data",
+                "--data-raw",
+                "--data-binary",
+                "--data-urlencode"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "param": [
+                "-F",
+                "--form"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "param": [
+                "-T",
+                "--upload-file"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "param": "-x",
+              "match": "present",
+              "position": "bogus",
+              "decision": "modifying",
+              "risk": "medium"
+            }
+          ],
+          "default": "read-only"
+        },
+        "python": {
+          "aliases": [
+            "python3",
+            "py"
+          ],
+          "rules": [
+            {
+              "param": [
+                "--version",
+                "-V"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "param": [
+                "--help",
+                "-h"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            }
+          ],
+          "default": "modifying",
+          "default_risk": "medium"
+        },
+        "git": {
+          "modifying_strictness": "normal",
+          "global_value_flags": [
+            "-C",
+            "-c",
+            "--config-env",
+            "--git-dir",
+            "--work-tree",
+            "--namespace"
+          ],
+          "rules": [
+            {
+              "param": [
+                "--exec-path"
+              ],
+              "position": "global",
+              "match": "regex",
+              "values": [
+                "."
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "param": [
+                "-c",
+                "--config-env"
+              ],
+              "position": "global",
+              "case_sensitive_param": true,
+              "match": "regex_outside",
+              "values": [
+                "^(?i)\\s*(?:color\\.[^=]+|core\\.(?:whitespace|quotepath|autocrlf|safecrlf|longpaths|abbrev|filemode|ignorecase|precomposeunicode|symlinks)|advice\\.[^=]+|i18n\\.[^=]+|log\\.(?:date|decorate|abbrevcommit|follow|showsignature)|diff\\.(?:renames|algorithm|colormoved|suppressblankempty|mnemonicprefix|noprefix|context|interhunkcontext|statgraphwidth|submodule)|status\\.(?:branch|short|showstash|showuntrackedfiles|aheadbehind)|fetch\\.prune|gc\\.auto\\s*=\\s*0$|protocol\\.version|user\\.(?:name|email)|init\\.defaultbranch)(?:\\s*=\\s*|$)"
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "subcommand": [
+                "grep"
+              ],
+              "param": [
+                "-O",
+                "--open-files-in-pager"
+              ],
+              "case_sensitive_param": true,
+              "match": "present",
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "subcommand": [
+                "hash-object"
+              ],
+              "param": [
+                "-w"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "config set",
+                "config unset",
+                "config remove-section",
+                "config rename-section",
+                "config edit"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "config"
+              ],
+              "param": [
+                "--unset",
+                "--unset-all",
+                "--add",
+                "--replace-all",
+                "--remove-section",
+                "--rename-section",
+                "--edit",
+                "-e"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "branch"
+              ],
+              "param": [
+                "-d",
+                "--delete",
+                "-D",
+                "-m",
+                "--move"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "push"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "merge"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "rebase"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "reset"
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "subcommand": [
+                "clean"
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "subcommand": [
+                "checkout"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "restore"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "pull",
+                "switch",
+                "init",
+                "clone",
+                "add",
+                "commit",
+                "stash"
+              ],
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "rev-parse"
+              ],
+              "decision": "strictness_gated",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "tag"
+              ],
+              "param": [
+                "-d",
+                "--delete"
+              ],
+              "match": "present",
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "tag"
+              ],
+              "param": [
+                "-a",
+                "-s",
+                "-m"
+              ],
+              "match": "present",
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "remote add",
+                "remote remove",
+                "remote set-url",
+                "remote rename"
+              ],
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "worktree add",
+                "worktree remove",
+                "worktree prune",
+                "worktree move",
+                "worktree lock",
+                "worktree unlock"
+              ],
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "param": [
+                "--output"
+              ],
+              "match": "present",
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "status",
+                "log",
+                "diff",
+                "show",
+                "blame",
+                "ls-files",
+                "ls-tree",
+                "ls-remote",
+                "check-ignore",
+                "fetch",
+                "grep",
+                "rev-list",
+                "describe",
+                "name-rev",
+                "shortlog",
+                "for-each-ref",
+                "merge-base"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "branch"
+              ],
+              "param": [
+                "-a",
+                "-l",
+                "--list",
+                "--show-current"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "branch"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "cat-file"
+              ],
+              "param": [
+                "-e",
+                "-t",
+                "-s",
+                "-p",
+                "--batch-check"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "hash-object"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "config get",
+                "config list"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "config"
+              ],
+              "param": [
+                "--get",
+                "--get-all",
+                "--get-regexp",
+                "--list",
+                "-l"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "tag"
+              ],
+              "param": [
+                "-l",
+                "--list",
+                "--sort",
+                "-n"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "tag"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "remote"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "worktree list"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "param": [
+                "--version",
+                "-v"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            }
+          ],
+          "default": "read-only"
+        }
+      }
+    },
+    "AWS_CLI": {
+      "modifying_strictness": "normal",
+      "description": "AWS CLI prefix rules used by the ast-cli-python fixture",
+      "read_only_prefixes": [
+        "describe-",
+        "list-",
+        "get-"
+      ],
+      "modifying_prefixes": {
+        "high": [
+          "delete-",
+          "terminate-"
+        ],
+        "medium": [
+          "create-",
+          "put-",
+          "update-"
+        ]
+      },
+      "read_only": [
+        {
+          "name": "aws --version",
+          "patterns": [
+            "aws --version *",
+            "aws --version"
+          ]
+        }
+      ],
+      "modifying": []
+    }
+  }
+}

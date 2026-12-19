@@ -1,0 +1,297 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 2 - commands.CLI_Tools, global-scoped git -c and config-env allowlist
+     (position=global + match=regex_outside + case_sensitive_param), exec-path,
+     git grep -O/-o, folded docker/kubectl/helm/terraform unregistered wording.
+     Run with config.cli-tools.json + clean CWD under both runtimes. -->
+<commands>
+  <category-group name="CliToolsGlobalGit">
+
+    <!-- A. git grep -o (allow) vs -O (ask), including bundles and en-dash -->
+    <test-case expected="allow" category="GIT-01-GrepLowerOAllow" description="git grep -o lower-case is read-only; -O case-sensitive rule must not fire" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git grep -o "foo"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-02-GrepUpperOVim" description="git grep -O vim asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git grep -O vim "foo"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-03-GrepUpperOBundled" description="git grep -Osh asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git grep -Osh "foo"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-04-GrepUpperOBundleWithI" description="git grep -iOsh asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git grep -iOsh "foo"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-05-GrepLongOpenPager" description="git grep --open-files-in-pager=sh asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git grep --open-files-in-pager=sh "foo"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-06-GrepEnDashUpperO" description="git grep with en-dash then O still detects -O after dash normalization" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git grep –O vim foo]]></copilot-command>
+    </test-case>
+
+    <!-- B. Pre-subcommand -c allowlist vs post-subcommand -c -->
+    <test-case expected="allow" category="GIT-07-DashCRepoLog" description="git -C C:\repo log -1 allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -C C:\repo log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-08-AllowedColorUiConfig" description="git -c color.ui=always log -1 allows (allowlisted -c key)" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c color.ui=always log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-09-AllowedCoreWhitespace" description="git -c core.whitespace=cr-at-eol diff --check allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c core.whitespace=cr-at-eol diff --check]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-10-AllowedDiffSuppressBlank" description="git -c diff.suppressBlankEmpty=true show allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c diff.suppressBlankEmpty=true show]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-11-PostSubcommandShowC" description="git show -c HEAD allows (-c after subcommand not treated as global config)" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git show -c HEAD]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-12-PostSubcommandLogC" description="git log -c --stat allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git log -c --stat]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-13-PostSubcommandDiffC" description="git diff -c allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git diff -c]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-14-PostSubcommandGrepC" description="git grep -c foo allows and keeps foo as positional" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git grep -c foo]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-15-CorePagerConfig" description="git -c core.pager=calc log -1 asks modifying (not allowlisted)" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c core.pager=calc log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-16-CorePagerWithPostGrepC" description="git -c core.pager=calc grep -c foo asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c core.pager=calc grep -c foo]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-17-IncludePathConfig" description="git -c include.path=C:\temp\evil.cfg log -1 asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c include.path=C:\temp\evil.cfg log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-18-CoreHooksPathConfig" description="git -c core.hooksPath=NUL commit -m x asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c core.hooksPath=NUL commit -m x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-19-MixedBadAndGoodConfig" description="git -c core.pager=calc -c color.ui=always log -1 asks (one bad value poisons)" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c core.pager=calc -c color.ui=always log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-20-AliasBangConfig" description="git -c alias.x=! calc x asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c alias.x="! calc" x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-21-ConfigEnvAttached" description="git --config-env=diff.external=EVIL diff asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git --config-env=diff.external=EVIL diff]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-22-ConfigEnvSeparate" description="git --config-env diff.external=EVIL diff asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git --config-env diff.external=EVIL diff]]></copilot-command>
+    </test-case>
+
+    <!-- C. git config read-only vs modifying -->
+    <test-case expected="allow" category="GIT-23-ConfigGetFlag" description="git config --get core.autocrlf allows read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git config --get core.autocrlf]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-24-ConfigListShort" description="git config -l allows read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git config -l]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-25-ConfigGetSubcommand" description="git config get user.name allows read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git config get user.name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-26-ConfigListSubcommand" description="git config list allows read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git config list]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-27-ConfigSetPositional" description="git config user.name x asks fail-closed" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git config user.name x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-28-ConfigSetGlobal" description="git config --global user.name x asks fail-closed" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git config --global user.name x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-29-ConfigSetSubcommand" description="git config set user.name x asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git config set user.name x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-30-ConfigUnset" description="git config --unset x asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git config --unset x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-31-SymbolicRefUnregistered" description="git symbolic-ref is intentionally omitted from read-only -> unregistered ask" reason-not-contains="arbitration" subresult-tier="unregistered" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git symbolic-ref HEAD refs/heads/main]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-32-HashObjectWrite" description="git hash-object -w a.txt asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git hash-object -w a.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-33-HashObjectStdin" description="git hash-object --stdin allows read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git hash-object --stdin]]></copilot-command>
+    </test-case>
+
+    <!-- D. git exec-path (P7) -->
+    <test-case expected="ask" category="GIT-34-ExecPathAttached" description="git --exec-path=C:\temp\evil fetch origin asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git --exec-path=C:\temp\evil fetch origin]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-35-ExecPathBare" description="bare git --exec-path (null value) stays allow" reason-not-contains="arbitration" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git --exec-path]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-36-ExecPathThenLog" description="git --exec-path log -1 still sees log as the subcommand and allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git --exec-path log -1]]></copilot-command>
+    </test-case>
+
+    <!-- E. Folded tool unregistered wording (R33) and CLI_Tools read_only entries -->
+    <test-case expected="ask" category="TOOL-01-DockerUnregistered" description="docker frobnicate asks with docker subcommand wording, tier unregistered" reason-contains="docker subcommand 'frobnicate' not registered" reason-not-contains="arbitration" subresult-tier="unregistered" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[docker frobnicate]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="TOOL-02-DockerComposeUnregistered" description="docker-compose frobnicate asks with docker-compose subcommand wording" reason-contains="docker-compose subcommand 'frobnicate' not registered" reason-not-contains="arbitration" subresult-tier="unregistered" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[docker-compose frobnicate]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="TOOL-03-KubectlUnregistered" description="kubectl frobnicate asks with kubectl subcommand wording" reason-contains="kubectl subcommand 'frobnicate' not registered" reason-not-contains="arbitration" subresult-tier="unregistered" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[kubectl frobnicate]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="TOOL-04-HelmUnregistered" description="helm frobnicate asks with helm subcommand wording" reason-contains="helm subcommand 'frobnicate' not registered" reason-not-contains="arbitration" subresult-tier="unregistered" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[helm frobnicate]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="TOOL-05-KUnregistered" description="k frobnicate asks with k subcommand wording" reason-contains="k subcommand 'frobnicate' not registered" reason-not-contains="arbitration" subresult-tier="unregistered" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[k frobnicate]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="TOOL-06-TerraformChdirUnregistered" description="terraform -chdir=prod frobnicate asks with terraform subcommand wording" reason-contains="terraform subcommand 'frobnicate' not registered" reason-not-contains="arbitration" subresult-tier="unregistered" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[terraform -chdir=prod frobnicate]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="TOOL-07-DockerPsAllow" description="docker ps allows from CLI_Tools.read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[docker ps]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="TOOL-08-KubectlGetAllow" description="kubectl get pods allows from CLI_Tools.read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[kubectl get pods]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="TOOL-09-HelmListAllow" description="helm list allows from CLI_Tools.read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[helm list]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="TOOL-10-TerraformPlanAllow" description="terraform plan allows from CLI_Tools.read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[terraform plan]]></copilot-command>
+    </test-case>
+
+    <!-- F. Domain / tokenizer cases that need CLI_Tools tier/parameter lookup -->
+    <test-case expected="allow" category="DOM-05-SshKeyscanCliHead" description="ssh-keyscan is a CLI_Tools read_only head, not a PowerShell verb" reason-not-contains="arbitration" subresult-matched-pattern="ssh-keyscan" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh-keyscan -p 2222 host]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-16-GitCommitQuotedIf" description="quoted if/Remove-Item text inside git commit message stays one git command" reason-not-contains="arbitration" subresult-count="1" subresult-tier="strictness_gated" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git commit -m "if ($LASTEXITCODE -ne 0) { Remove-Item C:\x }"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-17-CurlContentType" description="curl -X GET with a Content-Type header resolves via CLI_Tools parameter_commands.curl" reason-not-contains="arbitration" subresult-matched-pattern="curl" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[curl -X GET -H "Content-Type: application/json" https://example.com]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-20-GitDiffHashParseError" description="git diff @{u} stays linux despite PS hash parse error" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git diff @{u}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="DOM-36-GitLogFormatPin" description="git log --format='%H' stays allow" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git log --format='%H']]></copilot-command>
+    </test-case>
+
+    <!-- F. v6 P7/F5 gap-fills: global -c allowlist boundaries -->
+    <test-case expected="ask" category="GIT-37-CoreAskPassConfig" description="git -c core.askPass=calc log -1 asks modifying (not in the -c allowlist)" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c core.askPass=calc log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-38-IncludeIfConfig" description="git -c includeIf.gitdir:path=... asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c includeIf.gitdir:C:/x.path=C:\temp\evil.cfg log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="GIT-39-CredentialHelperConfig" description="git -c credential.helper=!calc fetch asks modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-reason-contains="parameter rule: modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c credential.helper=!calc fetch]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-40-CoreQuotepathAllowed" description="git -c core.quotepath=false status allows (allowlisted core.* key)" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c core.quotepath=false status]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="GIT-41-GcAutoZeroAllowed" description="git -c gc.auto=0 log -1 allows (allowlisted gc.auto=0 key)" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git -c gc.auto=0 log -1]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

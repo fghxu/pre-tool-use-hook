@@ -1,0 +1,155 @@
+{
+  "version": "1.0",
+  "description": "TEST FIXTURE (Slice 2 / M5) - CLI_Tools vs Linux tier precedence: read_only (both sections) > strictness_gated (both) > modifying (both).",
+  "global_modifying_strictness": "normal",
+  "trusted_pattern": [],
+  "untrusted_pattern": [],
+  "llm_second_opinion": {
+    "enabled": false
+  },
+  "llm_third_opinion": {
+    "enabled": false
+  },
+  "ask_notification": {
+    "enabled": false
+  },
+  "intercept_tool_name": [
+    "Bash",
+    "PowerShell"
+  ],
+  "ignore_tool_name": [],
+  "tool_name_mapping": {
+    "Bash": "tool_input.command",
+    "PowerShell": "tool_input.command"
+  },
+  "path_tool_mapping": {},
+  "commands": {
+    "PowerShell": {
+      "modifying_strictness": "normal",
+      "read_only_verbs": [
+        "Get-*"
+      ],
+      "read_only": [
+        {
+          "name": "Get-Date",
+          "patterns": [
+            "Get-Date*"
+          ]
+        }
+      ],
+      "modifying": [
+        {
+          "name": "Remove-Item",
+          "patterns": [
+            "Remove-Item *"
+          ],
+          "risk": "high"
+        }
+      ]
+    },
+    "Linux": {
+      "modifying_strictness": "normal",
+      "read_only": [
+        {
+          "name": "preca-list-linux",
+          "patterns": [
+            "preca list *"
+          ]
+        },
+        {
+          "name": "precc-go-linux",
+          "patterns": [
+            "precc go *"
+          ]
+        },
+        {
+          "name": "precf-go-linux",
+          "patterns": [
+            "precf go *"
+          ]
+        }
+      ],
+      "strictness_gated": [
+        {
+          "name": "precd-go-linux",
+          "patterns": [
+            "precd go *"
+          ],
+          "risk": "low"
+        },
+        {
+          "name": "prece-go-linux",
+          "patterns": [
+            "prece go *"
+          ],
+          "risk": "low"
+        }
+      ],
+      "modifying": [
+        {
+          "name": "preca-list-linux-mod",
+          "patterns": [
+            "preca list *"
+          ],
+          "risk": "high"
+        },
+        {
+          "name": "precb-go-linux-mod",
+          "patterns": [
+            "precb go *"
+          ],
+          "risk": "high"
+        }
+      ]
+    },
+    "CLI_Tools": {
+      "modifying_strictness": "normal",
+      "read_only": [
+        {
+          "name": "preca-list-cli",
+          "patterns": [
+            "preca list *"
+          ]
+        },
+        {
+          "name": "prece-go-cli",
+          "patterns": [
+            "prece go *"
+          ]
+        }
+      ],
+      "strictness_gated": [
+        {
+          "name": "precb-go-cli",
+          "patterns": [
+            "precb go *"
+          ],
+          "risk": "low"
+        },
+        {
+          "name": "precc-go-cli",
+          "patterns": [
+            "precc go *"
+          ],
+          "risk": "low"
+        }
+      ],
+      "modifying": [
+        {
+          "name": "precd-go-cli-mod",
+          "patterns": [
+            "precd go *"
+          ],
+          "risk": "high"
+        },
+        {
+          "name": "precf-go-cli-mod",
+          "patterns": [
+            "precf go *"
+          ],
+          "risk": "high"
+        }
+      ]
+    }
+  }
+}

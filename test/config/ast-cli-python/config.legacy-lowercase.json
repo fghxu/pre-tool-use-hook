@@ -1,0 +1,98 @@
+{
+  "version": "1.0",
+  "description": "TEST FIXTURE (Slice 2 / M6) - legacy lowercase commands keys (powershell/linux) plus Linux.parameter_commands.git.",
+  "global_modifying_strictness": "normal",
+  "trusted_pattern": [],
+  "untrusted_pattern": [],
+  "llm_second_opinion": {
+    "enabled": false
+  },
+  "llm_third_opinion": {
+    "enabled": false
+  },
+  "ask_notification": {
+    "enabled": false
+  },
+  "intercept_tool_name": [
+    "Bash",
+    "PowerShell"
+  ],
+  "ignore_tool_name": [],
+  "tool_name_mapping": {
+    "Bash": "tool_input.command",
+    "PowerShell": "tool_input.command"
+  },
+  "path_tool_mapping": {},
+  "commands": {
+    "powershell": {
+      "modifying_strictness": "normal",
+      "read_only_verbs": [
+        "Get-*"
+      ],
+      "read_only": [
+        {
+          "name": "Get-Date",
+          "patterns": [
+            "Get-Date*"
+          ]
+        }
+      ],
+      "modifying": [
+        {
+          "name": "Remove-Item",
+          "patterns": [
+            "Remove-Item *"
+          ],
+          "risk": "high"
+        }
+      ]
+    },
+    "linux": {
+      "modifying_strictness": "normal",
+      "read_only": [
+        {
+          "name": "ls",
+          "patterns": [
+            "ls *",
+            "ls"
+          ]
+        }
+      ],
+      "modifying": [
+        {
+          "name": "rm",
+          "patterns": [
+            "rm *"
+          ],
+          "risk": "high"
+        }
+      ],
+      "parameter_commands": {
+        "git": {
+          "global_value_flags": [
+            "-C",
+            "-c"
+          ],
+          "rules": [
+            {
+              "subcommand": [
+                "push"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "status",
+                "log",
+                "diff"
+              ],
+              "decision": "read-only"
+            }
+          ],
+          "default": "read-only"
+        }
+      }
+    }
+  }
+}

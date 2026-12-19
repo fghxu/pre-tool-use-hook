@@ -1,0 +1,459 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 3 - inline Python AST certification (Form 1 -c + Form 2 stdin), quoting,
+     reference gate, type()/copy()/replace()/open() arity, taint, dunder guard,
+     PS variable-binding disqualifiers, PyAstCheckOverride caps.
+     Run with config.json + clean CWD (which contains an empty csv\ namespace dir). -->
+<commands>
+  <category-group name="InlinePython">
+
+    <test-case expected="allow" category="PY-01-SingleQuotedC" description="python -c 'import sys; print(sys.version)' certifies read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import sys; print(sys.version)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-02-DoubleQuotedC" description="python -c double-quoted JSON dumps with single quotes inside certifies read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c "import json; print(json.dumps({'a': 1}))"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-03-NonInvariantSingleConcat" description="python -c bash '' concatenation is non-invariant -> unclassified" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'print(''__import__(chr(111)+chr(115)).system(chr(99))'')']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-04-NonInvariantCrtStripping" description="python -c bash '' inside double quotes is non-invariant -> unclassified" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'print("__import__(''os'').system(''calc'')")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-05-NonInvariantBackslashDollar" description="python -c double-quoted with backslash and $ is non-invariant -> unclassified" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c "print(\"$HOME\")"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-06-PythonInspectIWithPipe" description="piped code with python -i -c never certifies; asks unclassified" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="python -i reads further code from stdin" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA["import os; os.system('calc')" | python -i -c "print(1)"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-07-PythonIcBundle" description="python -ic bundle sets Inspect -> asks unclassified" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="python -i reads further code from stdin" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -ic "print(1)"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-08-HereStringStdinSafe" description="literal here-string piped to python - certifies read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+import json
+print(json.loads("{\"a\": 1}")["a"])
+'@ | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-09-BashHeredocSafe" description="quoted bash heredoc to python3 - certifies read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python3 - <<'PY'
+print(1)
+PY]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-10-TabIndentedHeredoc" description="python3 - &lt;&lt;-'PY' tab-indented body strips tabs then certifies read_only" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python3 - <<-'PY'
+	print(1)
+	PY]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-11-UnquotedHeredocSubshell" description="unquoted heredoc with $(rm ...) is non-literal and asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python3 - <<PY
+print("$(rm -rf /tmp/x)")
+PY]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-12-SyntaxError" description="python -c 'def (' SyntaxError -> unclassified" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="SyntaxError" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'def (']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-13-ConcreteOffenseOsSystem" description="python -c 'import os; os.system(...)' -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import os; os.system("calc")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-14-ConcreteOffenseOsRemove" description="python -c 'import os; os.remove(...)' -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import os; os.remove("x")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-15-MapExecValue" description="list(map(exec, ...)) blocked via reference gate -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'list(map(exec, ["x"]))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-16-SortedKeyOsRemove" description="sorted(f, key=os.remove) blocked via reference gate -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import os; sorted(f, key=os.remove)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-17-FStringShutilRmtree" description="nested f-string shutil.rmtree walks unconditionally -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import shutil; print(f"{shutil.rmtree(chr(120))}")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-18-DeadBranchStillWalks" description="if False: os.remove(...) still walks and blocks -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+import os
+if False:
+    os.remove("x")
+'@ | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-19-DunderSandboxEscape" description="().__class__.__bases__[0].__subclasses__() blocked by dunder guard -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'print(().__class__.__bases__[0].__subclasses__())']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-20-ModuleDataChainPlatform" description="sys.platform.startswith('win') allows via module-data longest-prefix rule" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import sys; print(sys.platform.startswith("win"))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-21-ModuleDataChainVersionSplit" description="sys.version.split()[0] allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import sys; print(sys.version.split()[0])']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-22-ModuleDataChainVersionInfo" description="sys.version_info.major allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import sys; print(sys.version_info.major)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-23-ModuleDataChainOsSepJoin" description="os.sep.join(['a','b']) allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import os; print(os.sep.join(["a", "b"]))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-24-ModuleDataChainJsonLoadStdin" description="json.load(sys.stdin)['k'] allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import sys, json; print(json.load(sys.stdin)["k"])']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-25-BoundMethodWriteTextValue" description="map(Path('x').write_text, ...) blocked as bound-method value -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; list(map(Path("x").write_text, ["pwn"]))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-26-BoundMethodUnlinkKey" description="sorted(..., key=Path('x').unlink) blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; sorted([True], key=Path("x").unlink)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-27-TwoArgIter" description="iter(p.unlink, 1) blocked (2-arg iter) -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; iter(Path("x").unlink, 1)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-28-BoundMethodOpenValue" description="map(p.open, ['w']) blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; p=Path("x"); list(map(p.open, ["w"]))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-29-SafeReferenceValues" description="sorted(paths, key=os.path.basename) allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import os; sorted(paths, key=os.path.basename)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-30-MapStrStripAllows" description="list(map(str.strip, lines)) allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'list(map(str.strip, lines))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-31-IsinstancePathAllows" description="isinstance(p, Path) allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; print(isinstance(p, Path))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-32-MapPathAllows" description="list(map(Path, ['a','b'])) allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; list(map(Path, ["a", "b"]))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-33-LambdaCallFunc" description="(lambda: 1)() blocked (Call.func not Name/Attribute) -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c '(lambda: 1)()']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-34-SubscriptCallFunc" description="funcs[0]() blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'funcs[0]()']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-35-PartialCall" description="functools.partial(...)() blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import functools; functools.partial(print, "x")()']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-36-MethodcallerCall" description="operator.methodcaller(...)() blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import operator; operator.methodcaller("x")()']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-37-OperatorCallCall" description="operator.call(...) blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import operator; operator.call(print, "x")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-38-DecoratorBlocked" description="decorated function is blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+def deco(f):
+    return f
+@deco
+def f():
+    pass
+'@ | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-39-ModuleReexportOsPathOs" description="os.path.os.system('x') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import os; os.path.os.system("x")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-40-ModuleReexportPlatformOs" description="platform.os.system('x') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import platform; platform.os.system("x")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-41-SysModulesSubscript" description="sys.modules['os'].replace('a','b') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import sys; sys.modules["os"].replace("a", "b")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-42-TypeNameAllows" description="type(e).__name__ allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+try:
+    1 / 0
+except Exception as e:
+    print(type(e).__name__)
+'@ | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-43-TypeAliasReplace" description="t = type(p); t.replace(p, 'b') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 't = type(p); t.replace(p, "b")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-44-TypeCallAttribute" description="type(p).replace(p, 'b') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'type(p).replace(p, "b")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-45-TypeThreeArg" description="type('Dyn', (), {}) blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'type("Dyn", (), {})']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-46-TypeAsValue" description="print(type(e)) blocked (type not inside .__name__) -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'print(type(e))']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-47-PathAliasReplace" description="P = pathlib.Path; P.replace(p, 'b') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import pathlib; P = pathlib.Path; P.replace(p, "b")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-48-PathHomeCwd" description="Path.home() / Path.cwd() allow" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; print(Path.home(), Path.cwd())']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-49-CopyZeroArgs" description="d.copy() with 0 args allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'd = {"a": 1}; d.copy()']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-50-CopyOneArg" description="p.copy('dst') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; p = Path("x"); p.copy("dst")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-51-ReplaceTwoArgs" description="'abc'.replace('a','b') allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c '"abc".replace("a", "b")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-52-ReplaceThreeArgs" description="'abc'.replace('a','b',1) allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c '"abc".replace("a", "b", 1)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-53-PathReplaceOneArg" description="Path('a').replace('b') (1 arg) blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; Path("a").replace("b")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-54-ReplaceStarArgs" description="'abc'.replace(*args) blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c '"abc".replace(*args)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-55-OpenReadDefault" description="open('a.txt') allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'open("a.txt")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-56-OpenReadBinary" description="open('a.txt', 'rb') allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'open("a.txt", "rb")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-57-PathOpenReadEncoding" description="Path('a.txt').open('r', encoding='utf-8') allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; Path("a.txt").open("r", encoding="utf-8")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-58-OpenWrite" description="open('a.txt', 'w') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'open("a.txt", "w")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-59-OpenReadPlus" description="open('a.txt', 'r+') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'open("a.txt", "r+")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-60-OpenKeywordModeWrite" description="open('a.txt', mode='w') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'open("a.txt", mode="w")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-61-PathOpenWriteBinary" description="Path('a.txt').open('wb') blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'from pathlib import Path; Path("a.txt").open("wb")']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-62-OpenOpenerKwarg" description="open('a.txt', opener=o) blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'open("a.txt", opener=o)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-63-ContainerTaintedByEnviron" description="d = {}; d = os.environ; d['X'] = '1' blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import os; d = {}; d = os.environ; d["X"] = "1"']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-64-EnvironSubscriptStore" description="os.environ['X'] = '1' blocked -> modifying" reason-not-contains="arbitration" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'import os; os.environ["X"] = "1"']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-65-LocalContainerStore" description="d = {}; d['k'] = 1 allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'd = {}; d["k"] = 1']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-66-StarredUnpack" description="a, *rest = [1, 2, 3] allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'a, *rest = [1, 2, 3]']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-67-PythonVersionFlag" description="python --version allows read_only (parameter rule)" reason-not-contains="arbitration" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python --version]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-68-MaxChecksExceeded" description="5th inline python check exceeds max_checks_per_command=4 -> unclassified" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'print(1)'; python -c 'print(2)'; python -c 'print(3)'; python -c 'print(4)'; python -c 'print(5)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-69-MaxChecksExactBoundary" description="4 inline python checks stay under the cap and allow" reason-not-contains="arbitration" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python -c 'print(1)'; python -c 'print(2)'; python -c 'print(3)'; python -c 'print(4)']]></copilot-command>
+    </test-case>
+
+    <!-- PS variable-binding Form 2 + M4 disqualifiers -->
+    <test-case expected="allow" category="PY-70-PriorTopLevelBinding" description="$s = 'print(1)'; $s | python - allows (top-level unconditional prior literal binding)" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s = 'print(1)'; $s | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-71-BindingAfterPipeline" description="$s | python -; $s = 'print(1)' asks (binding after use)" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s | python -; $s = 'print(1)']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-72-BindingInsideIf" description="if ($x) { $s = 'print(1)'; $s | python - } asks (not top-level unconditional)" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[if ($x) { $s = 'print(1)'; $s | python - }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-73-ReassignedVariable" description="$s reassigned to Get-Content evil.py disqualifies the literal binding" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s = 'print(1)'; $s = Get-Content evil.py; $s | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-74-OutVariableDisqualifies" description="Get-Content evil.py -OutVariable s disqualifies the binding" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s = 'print(1)'; Get-Content evil.py -OutVariable s; $s | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-75-PipelineVariableDisqualifies" description="Get-Content evil.py -PipelineVariable s disqualifies the binding" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s = 'print(1)'; Get-Content evil.py -PipelineVariable s; $s | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-76-SetVariableDisqualifies" description="Set-Variable s 'x' disqualifies the binding" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s = 'print(1)'; Set-Variable s 'x'; $s | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-77-ForeachIteratorDisqualifies" description="foreach ($s in ...) disqualifies the binding" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s = 'print(1)'; foreach ($s in @('x')) { $s | python - }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-78-DoubleQuotedBinding" description="$s = &quot;print('$x')&quot;; $s | python - asks (interpolated string not literal)" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s = "print('$x')"; $s | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-79-DoubleHereStringPipe" description="double-quoted here-string @&quot;...&quot;@ | python - asks (not SingleQuoted)" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@"
+print(1)
+"@ | python -]]></copilot-command>
+    </test-case>
+
+    <!-- CWD shadowing + cd taint (clean CWD has an empty csv\ namespace dir) -->
+    <test-case expected="ask" category="PY-80-CdTaintsInlinePython" description="cd C:\untrusted; here-string | python - asks (CwdChangedInCall)" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cd C:\untrusted; @'
+import json
+'@ | python -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-81-CdIsolatedAllows" description="cd C:\untrusted; here-string | python -I - allows (isolated ignores CWD)" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cd C:\untrusted; @'
+import json
+'@ | python -I -]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PY-82-NestedPwshCdTaints" description="pwsh -Command with Set-Location + python -c asks (cd propagated across nested body)" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -Command "Set-Location C:\untrusted; python -c 'import json'"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PY-83-NamespaceDirDoesNotShadow" description="import json with an empty csv\ namespace dir in CWD allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+import json
+'@ | python -]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

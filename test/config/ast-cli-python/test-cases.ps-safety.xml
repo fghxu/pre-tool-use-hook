@@ -1,0 +1,368 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 1c (PowerShell) - Test-SafeAst hardening, ForEach-Object -MemberName binder,
+     provider-drive / denied_env_vars writes, unified env rules, PS7/5.1 AST nodes,
+     standalone-brace rules. Run with config.json + clean CWD under both runtimes. -->
+<commands>
+  <category-group name="PowerShellSafety">
+
+    <!-- A. Headline false-ALLOW holes -->
+    <test-case expected="ask" category="PS-01-IfBlockRemoveItem" description="if (...) { Remove-Item ... } routes powershell and asks naming Remove-Item" reason-contains="Remove-Item" reason-not-contains="arbitration" subresult-matched-pattern="Remove-Item" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[if ($true) { Remove-Item C:\Windows\x -Recurse }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-02-ForeachBlockRemoveItem" description="foreach (...) { Remove-Item ... } asks naming Remove-Item" reason-contains="Remove-Item" reason-not-contains="arbitration" subresult-matched-pattern="Remove-Item" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[foreach ($f in $files) { Remove-Item $f -Force }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-03-IfElseStopService" description="if/else block with Stop-Service asks naming Stop-Service" reason-contains="Stop-Service" reason-not-contains="arbitration" subresult-matched-pattern="Stop-Service" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[if (Test-Path x) { Get-Date } else { Stop-Service Spooler }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-04-MixedStatementInstanceMethod" description="$s = Get-Service X; $p = $s.Stop() asks on the unallowlisted instance method" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains=".Stop()" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$s = Get-Service X; $p = $s.Stop()]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-05-ForEachObjectBlockDelete" description="Get-ChildItem | ForEach-Object { $_.Delete() } asks on the scriptblock mutation" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="Delete" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem *.tmp | ForEach-Object { $_.Delete() }]]></copilot-command>
+    </test-case>
+
+    <!-- B. Unsafe expressions hidden inside allowed cmdlet calls -->
+    <test-case expected="ask" category="PS-06-ParenArgInstanceMethod" description="Write-Output ($svc.Stop()) asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="Stop" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Write-Output ($svc.Stop())]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-07-FormatArgStaticDelete" description="Get-Date -Format ([IO.File]::Delete(&quot;C:\x&quot;)) asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="Delete" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date -Format ([IO.File]::Delete("C:\x"))]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-08-DoubleQuotedSubexpression" description="Write-Host &quot;status: $($svc.Stop())&quot; asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="Stop" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Write-Host "status: $($svc.Stop())"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-09-DoubleQuotedSafeSubexpression" description="Write-Host &quot;len: $($arr.Count)&quot; allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Write-Host "len: $($arr.Count)"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-10-ScriptBlockParamDefault" description="&amp; { param($x = $svc.Stop()) } asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="Stop" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[& { param($x = $svc.Stop()) }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-11-FunctionParamDefault" description="function f($x = $svc.Stop()) {} asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="Stop" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[function f($x = $svc.Stop()) {}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-12-SelectObjectCalcProperty" description="Select-Object @{n='x'; e={$_.Delete()}} asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="Delete" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Select-Object @{n='x'; e={$_.Delete()}}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-13-SelectObjectSafeCalcProperty" description="Select-Object @{n='KB'; e={[math]::Round($_.Length/1KB, 1)}} allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Select-Object @{n='KB'; e={[math]::Round($_.Length/1KB, 1)}}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-14-DynamicCommandElements" description="&amp; ([scriptblock]::Create('Remove-Item C:\x')) asks on unallowlisted static call" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="Create" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[& ([scriptblock]::Create('Remove-Item C:\x'))]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-15-UsingExpression" description="Invoke-Command -ComputerName srv1 -ScriptBlock { Get-Item $using:p } allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Invoke-Command -ComputerName srv1 -ScriptBlock { Get-Item $using:p }]]></copilot-command>
+    </test-case>
+
+    <!-- C. Provider drives via variable syntax -->
+    <test-case expected="ask" category="PS-16-AliasProviderBraceWrite" description="${alias:Get-Date} = 'Remove-Item'; Get-Date asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[${alias:Get-Date} = 'Remove-Item'; Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-17-AliasProviderColonWrite" description="$alias:ls = 'Remove-Item'; ls C:\x asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$alias:ls = 'Remove-Item'; ls C:\x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-18-FunctionProviderWrite" description="${function:f} = {} asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[${function:f} = {}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-19-FileDriveProviderWrite" description="${C:\temp\pwn.txt} = 'data' asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[${C:\temp\pwn.txt} = 'data']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-20-FileDrivePostIncrement" description="${C:\temp\n.txt}++ asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[${C:\temp\n.txt}++]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-21-FileDrivePreDecrement" description="--${C:\temp\n.txt} asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[--${C:\temp\n.txt}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-22-RegistryDriveWrite" description="$HKLM:Software = 1 asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$HKLM:Software = 1]]></copilot-command>
+    </test-case>
+
+    <!-- D. Memory scopes allow -->
+    <test-case expected="allow" category="PS-23-ShortMemoryAssign" description="$x = 1 allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$x = 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-24-GlobalScope" description="$global:x = 1 allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$global:x = 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-25-ScriptScope" description="$script:x = 1 allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$script:x = 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-26-LocalScope" description="$local:x = 1 allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$local:x = 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-27-PrivateScope" description="$private:x = 1 allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$private:x = 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-28-VariableScope" description="$variable:x = 1 allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$variable:x = 1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-29-XmlCastAssign" description="[xml]$doc = Get-Content a.xml allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[[xml]$doc = Get-Content a.xml]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-30-GenericCastAssign" description="[List[string]]$x = git status stays ask (regression pin)" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[[List[string]]$x = git status]]></copilot-command>
+    </test-case>
+
+    <!-- E. ForEach-Object / % / foreach -MemberName binder -->
+    <test-case expected="ask" category="PS-31-ForEachDeleteBareword" description="Get-ChildItem *.tmp | ForEach-Object Delete asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="instance member via ForEach-Object -MemberName not on allowlist" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem *.tmp | ForEach-Object Delete]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-32-ForEachMemberNameStop" description="Get-Service Spooler | ForEach-Object -MemberName Stop asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="instance member via ForEach-Object -MemberName not on allowlist" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Service Spooler | ForEach-Object -MemberName Stop]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-33-PercentKill" description="Get-Process notepad | % Kill asks" reason-not-contains="arbitration" subresult-tier="unclassified" subresult-reason-contains="instance member via ForEach-Object -MemberName not on allowlist" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Process notepad | % Kill]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-34-ForEachDynamicMemberName" description="ForEach-Object -MemberName $dyn asks" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ForEach-Object -MemberName $dyn]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-35-PercentNameAllow" description="Get-ChildItem | % Name allows (member_name_allowlist)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-36-ForEachToStringAllow" description="Get-ChildItem | ForEach-Object ToString allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ForEach-Object ToString]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-37-ForEachScriptBlockAllow" description="Get-ChildItem | ForEach-Object { $_.Name } allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ForEach-Object { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <!-- F. Unified denied_env_vars_regex + set rules -->
+    <test-case expected="ask" category="PS-38-EnvPathWrite" description="$env:PATH write asks with denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:PATH = 'C:\evil']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-39-EnvGitPagerWrite" description="$env:GIT_PAGER write asks with denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:GIT_PAGER = 'calc']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-40-EnvPythonPathWrite" description="$env:PYTHONPATH write asks with denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:PYTHONPATH = 'C:\evil']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-41-EnvKubeconfigWrite" description="$env:KUBECONFIG write asks with denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:KUBECONFIG = 'C:\evil']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-42-EnvUserRegexWrite" description="fixture user denied_env_vars_regex entry MY_FORBIDDEN_VAR asks" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:MY_FORBIDDEN_VAR = '1']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-43-EnvBenignWrite" description="$env:PYTHONDONTWRITEBYTECODE = '1' allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:PYTHONDONTWRITEBYTECODE = '1']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-44-BashPrefixGitPager" description="GIT_PAGER=calc git log -1 asks denied-env-var" reason-not-contains="arbitration" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[GIT_PAGER=calc git log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-45-BashPrefixGitConfigCount" description="GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=calc git log -1 asks denied-env-var" reason-not-contains="arbitration" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=calc git log -1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-46-BashExportDenied" description="export GIT_CONFIG_COUNT=1 asks denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[export GIT_CONFIG_COUNT=1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-47-EnvWrapperDenied" description="env LD_PRELOAD=/tmp/x.so ls asks denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[env LD_PRELOAD=/tmp/x.so ls]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-48-CmdSetDenied" description="set &quot;PATH=C:\evil&quot; asks denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[set "PATH=C:\evil"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-49-SetFooAllow" description="set FOO=bar allows with read_only tier" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[set FOO=bar]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-50-SetArithmeticAllow" description="set /a x=1+1 allows with read_only tier" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[set /a x=1+1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-51-SetQueryAllow" description="set PATH query allows with read_only tier" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[set PATH]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-52-SetPromptAsk" description="set /p X= asks modifying" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[set /p X=]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-53-LocaleEnvPrefixAllow" description="LC_ALL=C sort a.txt allows (non-denied var assignment)" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[LC_ALL=C sort a.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-54-GitStatusAllow" description="git status allows" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status]]></copilot-command>
+    </test-case>
+
+    <!-- G. PS7 vs WinPS 5.1 AST nodes -->
+    <test-case expected="allow" category="PS-55-PipelineChainBothRuntimes" description="git fetch &amp;&amp; git status | Select-Object -First 5 allows on both runtimes" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git fetch && git status | Select-Object -First 5]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-56-PipelineChainOrBothRuntimes" description="Get-Item C:\x || Write-Output 'missing' allows on both runtimes" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Item C:\x || Write-Output 'missing']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" runtime="pwsh7" category="PS-57-TernaryPwsh7" description="ternary ?: allows on pwsh 7" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$x = $true ? 'a' : 'b'; Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" runtime="ps51" category="PS-58-TernaryPs51" description="ternary ?: asks on Windows PowerShell 5.1 (parse error)" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$x = $true ? 'a' : 'b'; Get-Date]]></copilot-command>
+    </test-case>
+
+    <!-- H. Standalone-brace rules (Linux 2.5c/2.5e) -->
+    <test-case expected="allow" category="PS-59-HeaderOnlyBrace" description="inspect_logs() { header-only trailing brace allows with read_only tier" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[inspect_logs() {]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-60-BashBraceRange" description="for i in {1..10}; do echo $i; done allows (not a standalone brace)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[for i in {1..10}; do echo $i; done]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="PS-61-BashParamExpansion" description="echo &quot;${VAR:-a b}&quot; allows (not a standalone brace)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo "${VAR:-a b}"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-62-SingleLineFunctionBody" description="cleanup() { rm -rf /etc/nginx; } asks naming rm" reason-contains="rm" reason-not-contains="arbitration" subresult-matched-pattern="rm" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cleanup() { rm -rf /etc/nginx; }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-63-TrailingBraceContent" description="function f { Remove-Item C:\Windows\x -Recurse ; } asks naming Remove-Item" reason-contains="Remove-Item" reason-not-contains="arbitration" subresult-matched-pattern="Remove-Item" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[function f { Remove-Item C:\Windows\x -Recurse ; }]]></copilot-command>
+    </test-case>
+
+    <!-- I. Denied env var breadth across PS $env:, bash prefix/export, env wrapper, cmd set (F10) -->
+    <test-case expected="ask" category="PS-64-EnvNodeOptionsWrite" description="$env:NODE_OPTIONS write asks with denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:NODE_OPTIONS = '--require x']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-65-EnvPathExtWrite" description="$env:PATHEXT write asks with denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:PATHEXT = '.EXE']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-66-EnvPsModulePathWrite" description="$env:PSModulePath write asks with denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$env:PSModulePath = 'C:\x']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-67-BashPrefixNodeOptions" description="NODE_OPTIONS=... git status asks denied-env-var" reason-not-contains="arbitration" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[NODE_OPTIONS=--require x git status]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-68-CmdSetGitConfigParams" description="set &quot;GIT_CONFIG_PARAMETERS=x&quot; asks denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[set "GIT_CONFIG_PARAMETERS=x"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-69-BashExportHome" description="export HOME=/tmp asks denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[export HOME=/tmp]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="PS-70-EnvWrapperPythonPath" description="env PYTHONPATH=C:\x python -V asks denied-env-var" subresult-matched-pattern="denied-env-var" subresult-tier="modifying" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[env PYTHONPATH=C:\x python -V]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

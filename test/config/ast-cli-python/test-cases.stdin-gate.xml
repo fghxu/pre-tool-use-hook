@@ -1,0 +1,327 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SLICE 1b - Step 0a Stdin-Consumer Gate, $Ctx forwarding, all stdin source forms
+     (pipe, <<, <<<, <), Invoke-ClassifyEngine body inspection, wrapper stdin inheritance,
+     remote sink peeling (-IsRemote). Run with config.json + clean CWD under both runtimes. -->
+<commands>
+  <category-group name="StdinConsumerGate">
+
+    <test-case expected="ask" category="SG-01-PipePwshNoCodeFlag" description="'Remove-Item C:\x' | pwsh -NoProfile -NonInteractive asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Remove-Item C:\x' | pwsh -NoProfile -NonInteractive]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-02-PipePwshEpBypass" description="'Remove-Item C:\x' | pwsh -ep Bypass stays gated (no exact code-source flag)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Remove-Item C:\x' | pwsh -ep Bypass]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-03-PwshNoExitOverridesCommand" description="pwsh -NoProfile -NoExit -Command 'Get-Date' keeps the gate ON and asks" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Remove-Item C:\x -Recurse' | pwsh -NoProfile -NoExit -Command 'Get-Date']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-04-PwshNoeShortOverride" description="pwsh -noe -c 'Get-Date' keeps the gate ON and asks" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Remove-Item C:\x -Recurse' | pwsh -noe -c 'Get-Date']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-05-PwshCommandDash" description="pwsh -NoProfile -Command '-' reads stdin and asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Remove-Item C:\x' | pwsh -NoProfile -Command '-']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-06-CmdSlashKKeepsGate" description="'del /f /q C:\x' | cmd /k echo hi keeps the gate ON and asks" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['del /f /q C:\x' | cmd /k echo hi]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-07-CmdSlashCDisablesGate" description="'del /f /q C:\x' | cmd /c echo hi disables the gate and allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['del /f /q C:\x' | cmd /c echo hi]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-08-HereStringPipedPwsh" description="literal here-string piped to pwsh is classified as PowerShell and asks" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+Remove-Item C:\x -Recurse
+'@ | pwsh -NoProfile]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-09-HereStringPipePwshSafeBody" description="literal here-string piped to pwsh with Get-Date allows via the gate body (tier read_only)" reason-not-contains="arbitration" subresult-tier="read_only" subresult-reason-contains="stdin body" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+Get-Date
+'@ | pwsh -NoProfile]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-10-PipeIex" description="'Remove-Item C:\x' | iex asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Remove-Item C:\x' | iex]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-11-PipeBash" description="'rm -rf /etc/nginx' | bash asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['rm -rf /etc/nginx' | bash]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-12-PipeSudoBash" description="'rm -rf /etc/nginx' | sudo bash asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['rm -rf /etc/nginx' | sudo bash]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-13-PipePwshWithCommandAllows" description="'Remove-Item C:\x' | pwsh -NoProfile -Command 'Get-Date' (no -NoExit) allows: stdin is not executed" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Remove-Item C:\x' | pwsh -NoProfile -Command 'Get-Date']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-14-PipePwshCommandGetDateAllow" description="'x' | pwsh -NoProfile -Command 'Get-Date' allows via non-interpreter fallback" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['x' | pwsh -NoProfile -Command 'Get-Date']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-15-BashScriptOperandWithPipe" description="'echo hi' | bash ./evil.sh asks: script operand not inspected" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-tier="unclassified" subresult-reason-contains="shell script file execution not inspected" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['echo hi' | bash ./evil.sh]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-16-ShDevStdinWithPipe" description="'x' | sh /dev/stdin asks: script operand not inspected" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-tier="unclassified" subresult-reason-contains="shell script file execution not inspected" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['x' | sh /dev/stdin]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-17-InheritedStdinNestedPwsh" description="Get-Content .\evil.ps1 | pwsh -NoProfile -Command 'pwsh -NoProfile -' asks (stdin inherited by inner pwsh)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Content .\evil.ps1 | pwsh -NoProfile -Command 'pwsh -NoProfile -']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-18-InheritedStdinNestedBash" description="Get-Content .\evil.sh | bash -c bash asks (stdin inherited by inner bash)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Content .\evil.sh | bash -c bash]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-19-InheritedStdinDataConsumer" description="Get-Content a.txt | bash -c 'wc -l' allows (inner wc is a data stdin consumer)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Content a.txt | bash -c 'wc -l']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-20-TrustedInterpreterStdin" description="'println(1)' | groovy.bat asks at the gate BEFORE trusted_programs" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['println(1)' | groovy.bat]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-21-SudoBashHeredocOrdering" description="sudo bash &lt;&lt;'EOF' rm -rf asks with stdin before sudo strip" reason-contains="stdin-consumer-gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sudo bash <<'EOF'
+rm -rf /etc/nginx
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-22-BashInputRedirectFile" description="bash &lt; evil.sh asks at the gate (non-literal input redirect)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash < evil.sh]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-23-BashHereStringDangerous" description="bash &lt;&lt;&lt; 'rm -rf /etc/nginx' asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash <<< 'rm -rf /etc/nginx']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-24-BashProcessSubstitutionOperand" description="bash &lt;(echo 'rm -rf /etc/nginx') asks: script operand not inspected" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-tier="unclassified" subresult-reason-contains="shell script file execution not inspected" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash <(echo 'rm -rf /etc/nginx')]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-25-BashHereStringSafe" description="bash &lt;&lt;&lt; 'ls -la' allows with the inspected stdin body reason" reason-not-contains="arbitration" subresult-tier="read_only" subresult-reason-contains="stdin body" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash <<< 'ls -la']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-26-CmdInputRedirect" description="cmd &lt; x.cmd asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cmd < x.cmd]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-27-PythonInputRedirect" description="python3 &lt; x.py asks at the gate (unclassified)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-tier="unclassified" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[python3 < x.py]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-28-BodySubshellWrite" description="heredoc body with $(rm -rf ...) is caught by Invoke-ClassifyEngine" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+echo "$(rm -rf /etc/nginx)"
+'@ | bash]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-29-BodyRedirectWrite" description="heredoc body echo hi &gt; /etc/passwd is caught by Invoke-ClassifyEngine" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+echo hi > /etc/passwd
+'@ | bash]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-30-BodyNestedBashC" description="heredoc body bash -c &quot;rm -rf /etc/nginx&quot; is caught" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+bash -c "rm -rf /etc/nginx"
+'@ | bash]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-31-BodyBacktickSubshell" description="heredoc body with bash backtick command substitution is caught" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@'
+echo "`rm -rf /etc/nginx`"
+'@ | bash]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-32-PipeSshHost" description="'rm -rf /x' | ssh prod-host asks with IsRemote (login shell reads stdin)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['rm -rf /x' | ssh prod-host]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-33-SshHostHeredoc" description="ssh prod-host &lt;&lt;'EOF' rm -rf /var/app asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh prod-host <<'EOF'
+rm -rf /var/app
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-34-SshQuotedSudoBashS" description="ssh prod-host 'sudo bash -s' &lt;&lt;'EOF' rm -rf asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh prod-host 'sudo bash -s' <<'EOF'
+rm -rf /var/app
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-35-SshBashSafeHeredoc" description="ssh prod-host 'bash -s' &lt;&lt;'EOF' safe body allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-reason-contains="stdin body" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh prod-host 'bash -s' <<'EOF'
+ls -la; uname -a
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-36-PipeSshUptime" description="'uptime' | ssh prod-host allows via inspected bash stdin body" reason-not-contains="arbitration" subresult-tier="read_only" subresult-reason-contains="stdin body" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['uptime' | ssh prod-host]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-37-DockerExecHeredocDangerous" description="docker exec -i ctr sh &lt;&lt;'EOF' rm -rf / asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[docker exec -i ctr sh <<'EOF'
+rm -rf /
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-38-KubectlExecHeredocDangerous" description="kubectl exec -i pod -- bash &lt;&lt;'EOF' rm -rf / asks at the gate" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[kubectl exec -i pod -- bash <<'EOF'
+rm -rf /
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-39-DockerExecHeredocSafe" description="docker exec -i ctr sh &lt;&lt;'EOF' safe body allows" reason-not-contains="arbitration" subresult-tier="read_only" subresult-reason-contains="stdin body" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[docker exec -i ctr sh <<'EOF'
+ls -la; uname -a
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-40-CatHeredocPipeBashSafe" description="cat &lt;&lt;'EOF' | bash with safe body allows (pin)" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat <<'EOF' | bash
+ls -la
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-41-CatFileOperandNonLiteral" description="cat evil.sh &lt;&lt;'EOF' | bash asks: cat has a file operand so stdin is not literal" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat evil.sh <<'EOF' | bash
+ls -la
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-42-NonLiteralIntermediateStage" description="cat &lt;&lt;'EOF' | sed 's/a/b/' | bash asks: bash's stdin is non-literal" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat <<'EOF' | sed 's/a/b/' | bash
+ls -la
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-43-UnknownHeredocConsumer" description="my_custom_cli &lt;&lt;'EOF' rm -rf body lines are classified as shell statements" reason-not-contains="arbitration" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[my_custom_cli <<'EOF'
+rm -rf /etc/nginx
+EOF]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-44-PwshCommandBaseline" description="pwsh -NoProfile -Command 'Get-Date' allows" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -Command 'Get-Date']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-45-RemoteEditableDeleteBlocked" description="ssh prod-host &lt;&lt;'EOF' rm C:\temp\x asks: remote delete is never editable_delete" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh prod-host <<'EOF'
+rm C:\temp\x
+EOF]]></copilot-command>
+    </test-case>
+
+    <!-- I. v6 P3 double-dash noexit variant (V5-R3) -->
+    <test-case expected="ask" category="SG-46-PwshDoubleDashNoexit" description="pwsh --noexit keeps the gate ON despite -Command (P3 regex covers --noe/--noexit)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['Remove-Item C:\x -Recurse' | pwsh --noexit -Command 'Get-Date']]></copilot-command>
+    </test-case>
+
+    <!-- J. v6 P8 STDIN_PROGRAM_SINKS + Branch 7 explicit-only fallback (V6-R1..V6-R5) -->
+    <test-case expected="ask" category="SG-47-DiskpartSink" description="diskpart is an always-ask STDIN_PROGRAM_SINK (V6-R1)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['clean' | diskpart]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-48-WmicSink" description="wmic is an always-ask STDIN_PROGRAM_SINK (V6-R1b)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['process call create calc' | wmic]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-49-NetshSink" description="netsh is an always-ask STDIN_PROGRAM_SINK (V6-R1b)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['advfirewall set allprofiles state off' | netsh]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-50-DcSink" description="dc is an always-ask STDIN_PROGRAM_SINK (V6-R2)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo '!calc' | dc]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-51-TclshSink" description="tclsh is an always-ask STDIN_PROGRAM_SINK (V6-R2)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo 'puts [exec calc]' | tclsh]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-52-IrbSink" description="irb is an always-ask STDIN_PROGRAM_SINK (V6-R2)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo 'system("calc")' | irb]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-53-AtNowBodyAllowNeverWins" description="echo 'ls' | at now asks: a literal body allow must only enrich the reason, never flip the gate to allow (V6-R3)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo 'ls' | at now]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-54-ClearContentNotReadOnlyFallback" description="'C:\Windows\win.ini' | Clear-Content asks: Branch 7 fallback only accepts an explicit configured read_only allow (V6-R4)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['C:\Windows\win.ini' | Clear-Content]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" category="SG-55-SelectStringReadOnlyAllows" description="Get-Content a.txt | Select-String foo allows: explicit configured read_only cmdlet passes Branch 7 (V6-R5)" reason-not-contains="arbitration" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Content a.txt | Select-String foo]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" category="SG-56-ShCExecBashInheritedStdin" description="cat x | sh -c 'exec bash' asks: stdin inherited through sh -c and exec peeling reaches bash (P3)" reason-not-contains="arbitration" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat x | sh -c 'exec bash']]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>
