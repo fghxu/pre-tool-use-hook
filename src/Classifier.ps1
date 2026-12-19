@@ -584,12 +584,143 @@ function Invoke-Classify {
     # and returns a FAILURE into a discarded list; the reset only runs ONCE here.
     Reset-ScriptDrilldownState
 
+    return (Invoke-ClassifyEngine -command $command -Config $Config -IDE $IDE -toolName $toolName)
+}
+
+# =============================================================================
+# Invoke-ClassifyEngine (v6 Slice 1b: zero-diff extraction of STEP 4)
+#
+# The full STEP 4 classification pipeline, callable recursively for stdin
+# bodies (Stdin-Consumer Gate, spec 3.4.1) and nested shell bodies.
+# Invoke-Classify calls it once after STEPS 0-3 + Reset-ScriptDrilldownState;
+# nested engine calls deliberately do NOT reset per-call state (idempotence).
+#   -ForceDomain  skip Get-CommandDomain (gate knows the interpreter domain)
+#   -IsRemote     propagate remote-host context into sub-command resolution
+#   -Depth        nested-body depth; > 3 fails closed (no unbounded recursion)
+#   -AllowArbitration  $false locks out the AST arbiter for stdin bodies
+#                     (V2-B1/V4-B2: a body parsed out of stdin must not be
+#                     re-arbitrated through the outer command line)
+# =============================================================================
+
+function Invoke-ClassifyEngine {
+    param(
+        [string]$command,
+        [PSCustomObject]$Config,
+        [string]$ForceDomain = '',
+        [bool]$IsRemote = $false,
+        [int]$Depth = 0,
+        [bool]$AllowArbitration = $true,
+        [string]$IDE = '',
+        [string]$toolName = ''
+    )
+
+    # Depth guard (spec 3.3): nested shell bodies beyond 3 levels fail closed.
+    if ($Depth -gt 3) {
+        return (Repair-ResultProperties ([PSCustomObject]@{
+            Decision       = 'ask'
+            Reason         = 'nested shell body depth exceeded (> 3)'
+            MatchedPattern = 'stdin-consumer-gate'
+            ExitCode       = 0
+            Command        = $command
+            SubResults     = @()
+            IsSkipped      = $false
+            IsUnknown      = $false
+        }))
+    }
+
     # -- 4a: Domain detection (content-based) --
-    $domain = Get-CommandDomain -Command $command
+    $domain = if ($ForceDomain) { $ForceDomain } else { Get-CommandDomain -Command $command }
     $overrideLlmActive = (Get-EffectiveStrictness -Config $Config -Domain $domain) -eq 'normal_override_llm'
 
     # -- 4b: Split into sub-commands --
     $subCommands = @(Split-Commands -Command $command -Domain $domain)
+
+    # -- 4b-1s: Bash-view stdin metadata (v6 1b, spec 3.3 F2) --
+    # Split-BashTopLevel is the authoritative stdin view: it consumes heredocs
+    # into ONE segment (Split-Commands leaks body lines as fake top-level
+    # commands) and records HasStdinSource/StdinText/StdinIsLiteral/
+    # IsPipelineSink per segment.
+    $stdinMeta = [System.Collections.Generic.List[object]]::new()
+    $bashSegs1s = @(Split-BashTopLevel -Text $command)
+    foreach ($bs in $bashSegs1s) {
+        [void]$stdinMeta.Add(@{
+            Text           = "$($bs.CommandText)".Trim()
+            Head           = (Get-SinkHeadInfo -Command "$($bs.CommandText)").Head
+            HasStdinSource = [bool]$bs.HasStdinSource
+            StdinText      = $bs.StdinText
+            StdinIsLiteral = [bool]$bs.StdinIsLiteral
+            IsPipelineSink = [bool]$bs.IsPipelineSink
+            PipeIndex      = [int]$bs.PipeIndex
+            IsProducer     = $false
+        })
+    }
+    # Literal-producer propagation: a pipeline segment that is a quoted string,
+    # a here-string, or a file-less cat heredoc feeds LITERAL text to the next
+    # segment. Any other stdin-consuming stage breaks the literal chain
+    # (SG-42: cat <<EOF | sed | bash must stay fail-closed at bash).
+    for ($i1s = 0; $i1s -lt $stdinMeta.Count - 1; $i1s++) {
+        $m1s = $stdinMeta[$i1s]; $n1s = $stdinMeta[$i1s + 1]
+        $body1s = $null
+        if ($m1s.Text -match "(?s)^@'\r?\n([\s\S]*?)\r?\n'@") { $body1s = $Matches[1] }
+        elseif ($m1s.Text -match '(?s)^@"\r?\n([\s\S]*?)\r?\n"@') { $body1s = $Matches[1] }
+        elseif ($m1s.Text -match "^'[^'\r\n]*'$") { $body1s = $m1s.Text.Substring(1, $m1s.Text.Length - 2) }
+        elseif ($m1s.Text -match '^"[^"\r\n]*"$') { $body1s = $m1s.Text.Substring(1, $m1s.Text.Length - 2) }
+        elseif ($m1s.Head -eq 'cat' -and $m1s.HasStdinSource -and $m1s.StdinIsLiteral) {
+            $catFileOp = $false
+            foreach ($t1s in @((Get-SinkHeadInfo -Command $m1s.Text).Tokens | Select-Object -Skip 1)) {
+                if (-not "$t1s".StartsWith('-') -and -not "$t1s".StartsWith('<')) { $catFileOp = $true; break }
+            }
+            if (-not $catFileOp) { $body1s = $m1s.StdinText }
+        }
+        # Only a PIPELINE continuation ('| next') consumes the producer's text;
+        # adjacent segments on separate lines are independent statements
+        # (CASE-492: a quoted string statement must not "feed" the next line).
+        if ($null -ne $body1s -and "$body1s".Trim() -and [int]$n1s.PipeIndex -ge 1) {
+            $m1s.IsProducer = $true
+            $n1s.HasStdinSource = $true
+            if (-not $n1s.StdinIsLiteral) { $n1s.StdinText = $body1s; $n1s.StdinIsLiteral = $true }
+        }
+    }
+    # Structural fragments never consume stdin as CODE: 'done < file' is a
+    # data redirect feeding the whole loop, and a '|' inside a case pattern
+    # is not a pipeline (CASE-210/214). Clear stdin flags on flow-control
+    # keywords, braces, and case-arm fragments so neither the gate nor the
+    # sovereignty append fires on them.
+    foreach ($m1s in $stdinMeta) {
+        $h1s = $m1s.Head
+        if ($h1s -in @('done', 'fi', 'esac', 'do', 'then', 'else', 'elif', 'end', '}', '{', ';;', '(', ')') -or
+            $h1s -match '\)$' -or $h1s -match '^\*') {
+            $m1s.HasStdinSource = $false
+            $m1s.IsPipelineSink = $false
+            $m1s.StdinText = $null
+        }
+    }
+    # Heredoc present: the Bash view replaces the leaky Split-Commands view so
+    # body lines never reach classification as standalone commands.
+    if ($command -match '(?<!<)<<-?[ \t]*(?!<)[\w''"]' -and $stdinMeta.Count -gt 0) {
+        $subCommands = @(foreach ($m1s in $stdinMeta) {
+            [PSCustomObject]@{
+                CommandText = $m1s.Text
+                Domain      = (Get-CommandDomain -Command $m1s.Text)
+                IsPipeline  = [bool]($m1s.PipeIndex -ge 1)
+            }
+        })
+    }
+    # v6 1b (P6): texts of segments that carry a stdin source, and a marker
+    # stripper used to feed Find-NestedCommands clean wrapper text (the raw
+    # 'ssh host ''cmd'' <<EOF' form makes the ssh/docker peel manufacture
+    # quote-mangled artifacts like "bash -s' <<'EOF").
+    $stdinSegTexts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($m1s2 in $stdinMeta) {
+        if ($m1s2.HasStdinSource -and $m1s2.Text) { [void]$stdinSegTexts.Add($m1s2.Text) }
+    }
+    $stripStdinMarkers = {
+        param([string]$Text)
+        $t = [regex]::Replace($Text, '<<<\s*(?:"[^"]*"|''[^'']*''|\S+)', ' ')
+        $t = [regex]::Replace($t, "<<-?\s*\\?(?:'[^']+'|`"[^`"]+`"|\w+)[\s\S]*$", ' ')
+        $t = [regex]::Replace($t, "(?<![0-9<&])<(?![<&(])\s*[^\s<>&|]+", ' ')
+        return (($t -replace '\s{2,}', ' ').Trim())
+    }
 
     # -- 4b-2: PowerShell AST extraction (preferred when available) --
     # When the domain is powershell, use the AST parser to extract actual
@@ -622,7 +753,19 @@ function Invoke-Classify {
     # step below suppresses exactly that segment (not the whole compound).
     $nestedCommands = @()
     foreach ($seg in $subCommands) {
-        $nestedCommands += @(Find-NestedCommands -Command $seg.CommandText -ParentDomain $seg.Domain)
+        $segText4c = "$($seg.CommandText)".Trim()
+        $probe4c = $segText4c
+        $segStdin4c = $stdinSegTexts.Contains($segText4c)
+        if ($segStdin4c) {
+            $probe4c = & $stripStdinMarkers $segText4c
+        }
+        $nested4c = @(Find-NestedCommands -Command $probe4c -ParentDomain $seg.Domain)
+        if ($segStdin4c -and $probe4c -ne $segText4c) {
+            # Keep ParentCommand on the RAW segment text so the 4e stdin-context
+            # matcher can attach the heredoc/pipe stdin to the peeled inner.
+            foreach ($nn4c in $nested4c) { $nn4c.ParentCommand = $segText4c }
+        }
+        $nestedCommands += $nested4c
     }
 
     # -- 4c-2: Extract subshell commands $(command), <(...), >(...), `...` --
@@ -734,9 +877,113 @@ function Invoke-Classify {
         $allCommands = $subCommands + $nestedCommands + $subshellCommands
     }
 
+    # -- v6 1b (P6/P3): stdin-carrying segment sovereignty --
+    # Every Bash-view segment that carries a stdin source MUST reach
+    # Resolve-Command as its own entry, so the Step 0a gate sees the sink
+    # (with its ctx). The AST branch drops wrapper entries (it keeps only
+    # CommandAsts), and the parentTexts filter suppresses peeled wrappers;
+    # both would hide 'ssh host <<EOF' or 'x | pwsh -NoExit -Command ...'
+    # from the gate. Append any such segment that is not already an entry.
+    foreach ($m1s3 in $stdinMeta) {
+        if (-not $m1s3.HasStdinSource -or -not $m1s3.Text) { continue }
+        $already = $false
+        foreach ($ac3 in $allCommands) {
+            if ("$($ac3.CommandText)".Trim() -ieq $m1s3.Text) { $already = $true; break }
+        }
+        if ($already) { continue }
+        $allCommands = @($allCommands) + [PSCustomObject]@{
+            CommandText   = $m1s3.Text
+            Domain        = (Get-CommandDomain -Command $m1s3.Text)
+            IsPipeline    = [bool]($m1s3.PipeIndex -ge 1)
+            ParentCommand = $null
+        }
+    }
+    # -- 4b-1t: per-entry stdin context matcher (v6 1b, spec 3.3 STEP 4e, P3) --
+    # Map every entry in $allCommands to its Bash-view stdin segment:
+    #   - direct entry: exact trimmed-text match; else a stdin-carrying
+    #     segment that is a leading prefix of the entry text (Split-Commands
+    #     keeps 'bash < evil.sh' whole while the Bash view strips the marker
+    #     to 'bash').
+    #   - nested entry: ParentCommand match. A code-source wrapper segment
+    #     (shell -c, pwsh -Command, cmd /c) passes its stdin DOWN to every
+    #     extracted inner command (P3 inheritance: 'bash -c bash' and
+    #     'pwsh -Command ''pwsh -'' must gate-ask their inner sinks).
+    $findStdinMeta = {
+        param([string]$Text)
+        $tt = "$Text".Trim()
+        if (-not $tt) { return $null }
+        foreach ($mm in $stdinMeta) {
+            if ($mm.Text -and $mm.Text -ieq $tt) { return $mm }
+        }
+        foreach ($mm in $stdinMeta) {
+            if (-not $mm.Text -or -not $mm.HasStdinSource) { continue }
+            if ($tt.Length -gt $mm.Text.Length -and
+                $tt.StartsWith($mm.Text, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $nx = $tt.Substring($mm.Text.Length)
+                if ($nx -match '^\s*<') { return $mm }
+            }
+        }
+        return $null
+    }
+
+    # P3 (v6 1b): a code-source wrapper segment passes its stdin down to the
+    # commands extracted from its code operand. True for shell -c/bundle-c,
+    # pwsh/powershell -Command/-c/-CommandWithArgs/-cwa, and cmd /c.
+    $testCodeWrapper = {
+        param([string]$Text)
+        $hiW = Get-SinkHeadInfo -Command $Text
+        $hW = $hiW.Head
+        $tkW = @($hiW.Tokens)
+        if ($hW -in @('bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh')) {
+            return [bool](@($tkW | Where-Object { $_ -cmatch '^-[a-zA-Z]*c[a-zA-Z]*$' }).Count)
+        }
+        if ($hW -in @('pwsh', 'powershell')) {
+            return [bool](@($tkW | Where-Object { $_ -imatch '^(?:-command|-c|-commandwithargs|-cwa)$' }).Count)
+        }
+        if ($hW -eq 'cmd') {
+            return [bool](@($tkW | Where-Object { $_ -imatch '^/[cC]$' }).Count)
+        }
+        return $false
+    }
+
+    # P6 (v6 1b): a REMOTE wrapper segment (ssh / docker exec / kubectl exec)
+    # also passes its stdin down to the inner command it carries ('ssh host
+    # ''bash -s'' <<EOF' runs the heredoc through bash on the remote host).
+    $testRemoteWrapper = {
+        param([string]$Text)
+        $hiR = Get-SinkHeadInfo -Command $Text
+        $hR = $hiR.Head
+        $tkR = @($hiR.Tokens)
+        if ($hR -eq 'ssh') { return $true }
+        if ($hR -in @('docker', 'kubectl')) {
+            return [bool](@($tkR | Where-Object { $_ -imatch '^exec$' }).Count)
+        }
+        return $false
+    }
+
+    # -- F8 (v6 1b, spec 3.3): whole-call CWD-change taint. Any command in the
+    # call whose head changes the location poisons CWD-relative decisions for
+    # the WHOLE call (and for nested engine calls via the script variable). --
+    if (-not $script:CwdChangedInCall) {
+        foreach ($scF8 in $allCommands) {
+            $hF8 = (Get-SinkHeadInfo -Command "$($scF8.CommandText)").Head
+            if ($hF8 -in @('cd', 'chdir', 'set-location', 'sl', 'push-location', 'pushd', 'pop-location', 'popd')) {
+                $script:CwdChangedInCall = $true
+                break
+            }
+        }
+    }
+
     # -- 4d: Edge case - if no commands were extracted, classify raw command directly --
     if ($allCommands.Count -eq 0) {
-        $directResult = Resolve-Command -Command $command -Domain $domain -Config $Config
+        $meta4d = & $findStdinMeta $command
+        $ctx4d = $null
+        if ($meta4d -and ($meta4d.HasStdinSource -or $meta4d.IsPipelineSink -or $null -ne $meta4d.StdinText)) {
+            $ctx4d = New-ResolveContext -HasStdinSource $meta4d.HasStdinSource -StdinText $meta4d.StdinText `
+                -StdinIsLiteral $meta4d.StdinIsLiteral -IsPipelineSink $meta4d.IsPipelineSink `
+                -IsRemote $IsRemote -Depth $Depth
+        }
+        $directResult = Resolve-Command -Command $command -Domain $domain -Config $Config -Ctx $ctx4d
 
         return (Add-OverrideLlmMarker -Result (Repair-ResultProperties ([PSCustomObject]@{
             Decision    = $directResult.Decision
@@ -769,7 +1016,7 @@ function Invoke-Classify {
     $remoteWrapperRe = '(?:\bssh\s|\bdocker\s+exec\b|\bkubectl\s+exec\b|\bInvoke-Command\s+.*?-ComputerName\b)'
 
     foreach ($sc in $allCommands) {
-        $isRemote = [bool]($command -match $remoteWrapperRe)
+        $isRemote = [bool]($IsRemote -or ($command -match $remoteWrapperRe))
         # Atomic-unknown marker (2026-09-17 Layer 2): the reason was computed
         # at the combination step for the WHOLE statement. Re-resolving would
         # emit the generic 'unknown command' fallback, so use it verbatim.
@@ -793,7 +1040,53 @@ function Invoke-Classify {
             }
         }
         else {
-            $r = Resolve-Command -Command $sc.CommandText -Domain $sc.Domain -Config $Config -IsRemote $isRemote
+            # v6 1b (spec 3.3 STEP 4e): build this entry's stdin context from its
+            # Bash-view segment, with P3 inheritance through code-source wrappers.
+            $ctx4e = $null
+            $inhMeta4e = $null
+            $metaE = & $findStdinMeta $sc.CommandText
+            if ($metaE -and ($metaE.HasStdinSource -or $metaE.IsPipelineSink -or $null -ne $metaE.StdinText)) {
+                $inhMeta4e = $metaE
+            }
+            else {
+                $parTxt4e = "$($sc.ParentCommand)"
+                if ($parTxt4e) {
+                    $pm4e = & $findStdinMeta $parTxt4e
+                    if ($pm4e -and $pm4e.HasStdinSource -and
+                        ((& $testCodeWrapper $parTxt4e) -or (& $testRemoteWrapper $parTxt4e))) { $inhMeta4e = $pm4e }
+                }
+                if (-not $inhMeta4e) {
+                    # AST-extracted entries can lose ParentCommand (e.g. inside a
+                    # here-string body): fall back to containment inside a
+                    # stdin-carrying code-wrapper segment.
+                    $tt4e = "$($sc.CommandText)".Trim()
+                    if ($tt4e) {
+                        foreach ($mm4e in $stdinMeta) {
+                            if (-not $mm4e.HasStdinSource -or -not $mm4e.Text) { continue }
+                            if (-not ((& $testCodeWrapper $mm4e.Text) -or (& $testRemoteWrapper $mm4e.Text))) { continue }
+                            if ($mm4e.Text.IndexOf($tt4e, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                                $inhMeta4e = $mm4e
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if ($inhMeta4e) {
+                $ctx4e = New-ResolveContext -HasStdinSource ([bool]$inhMeta4e.HasStdinSource) -StdinText $inhMeta4e.StdinText `
+                    -StdinIsLiteral ([bool]$inhMeta4e.StdinIsLiteral) -IsPipelineSink ([bool]$inhMeta4e.IsPipelineSink) `
+                    -IsRemote $isRemote -Depth $Depth
+            }
+            $r = Resolve-Command -Command $sc.CommandText -Domain $sc.Domain -Config $Config -IsRemote $isRemote -Ctx $ctx4e
+
+            # v6 1b (SG-24): process substitution feeding a shell is an uninspected
+            # script file - the gate never sees it (no stdin source), so ask here.
+            $psTxt = "$($sc.CommandText)"
+            $psHi = Get-SinkHeadInfo -Command $psTxt
+            if ($psHi.Head -in @('bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh') -and
+                ($psTxt -match '<\(' -or $psTxt -match '>\(')) {
+                $r = ConvertTo-GateAsk -Command $sc.CommandText -Reason "shell script file execution not inspected: process substitution (fail-closed)"
+            }
 
             # Script drilldown origin stamping (2026-09-20, §8.3): a STATEMENT entry
             # carries OriginScript/LineNumber/DisplayText from the engine. Copy them
@@ -895,7 +1188,7 @@ function Invoke-Classify {
         # a MatchedPattern) bypass arbitration entirely.
         # -------------------------------------------------
         $knownBlockers = @($blockingCommands | Where-Object { $_.MatchedPattern })
-        if ($knownBlockers.Count -eq 0) {
+        if ($knownBlockers.Count -eq 0 -and $AllowArbitration) {
             $arbiterResult = Invoke-PowerShellArbitration -Command $command -Config $Config
             if ($arbiterResult.Conclusive) {
                 # Tier stamp-back (G5 fix): arbitration just proved every
@@ -1276,6 +1569,38 @@ function Resolve-AsArbiter {
     $text = $CommandAst.Extent.Text.Trim()
     if (-not $text) { return 'NO' }
     $dom = Get-CommandDomain -Command $text
+
+    # v6 1b (spec 3.3 STEP 4f, V2-B1/V4-B2): arbitration lockout. A command
+    # that is a pipeline sink (element index >= 1) or whose extent carries a
+    # stdin redirect marker ('<<', '<<<', '<') may only be arbitrated when
+    # the wrapper-peeled head is a closed DATA_STDIN_CONSUMER. This stops
+    # arbitration from certifying commands that execute piped-in code.
+    $pipeIdxArb = -1
+    $ancArb = $CommandAst.Parent
+    while ($ancArb) {
+        if ($ancArb -is [System.Management.Automation.Language.PipelineBaseAst]) {
+            $elemsArb = @($ancArb.Elements)
+            $ixArb = 0
+            foreach ($eArb in $elemsArb) {
+                if ($eArb -eq $CommandAst) { $pipeIdxArb = $ixArb; break }
+                $ixArb++
+            }
+            break
+        }
+        $ancArb = $ancArb.Parent
+    }
+    $stdinMarkArb = ($text -match '<<') -or ($text -match '(?<![0-9<&])<(?![<&=])')
+    if ($pipeIdxArb -ge 1 -or $stdinMarkArb) {
+        $peelArb = Expand-CommandWrapper -Command $text -Ctx (New-ResolveContext) -Config $Config
+        $headArb = (Get-SinkHeadInfo -Command "$($peelArb.CommandText)").Head
+        $dataArb = $script:DataStdinConsumers -contains $headArb
+        if (-not $dataArb) {
+            foreach ($pfxArb in $script:DataStdinConsumerPrefixes) {
+                if ($headArb.StartsWith($pfxArb)) { $dataArb = $true; break }
+            }
+        }
+        if (-not $dataArb) { return 'NO' }
+    }
 
     # Wrapper / nested extraction FIRST: if this command wraps inner commands
     # (pwsh -Command, ssh, bash -c, docker exec, ...), the inner commands are

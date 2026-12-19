@@ -83,6 +83,622 @@ function Get-EffectiveStrictness {
 }
 
 # =============================================================================
+# Slice 1b (v6 spec 3.4): Stdin-Consumer Gate machinery
+#
+# New-ResolveContext: per-sub-command stdin context carried through every
+# Resolve-Command recursion (INV: every recursive call forwards -Ctx).
+# Expand-CommandWrapper: local + remote wrapper peeling (F6/P4/P6).
+# ConvertTo-GateAsk: canonical fail-closed gate ask (MatchedPattern
+# 'stdin-consumer-gate', Tier 'unclassified').
+# Invoke-StdinConsumerGate: Step 0a branches 1-7 (spec 3.4.1).
+# =============================================================================
+
+# Always-ask code/DB/JVM/command-language stdin sinks (spec 3.4.1 branch 5, P8).
+$script:StdinProgramSinks = @(
+    'node','ruby','perl','php','groovy','lua','rscript','osascript','cscript','wscript',
+    'psql','mysql','sqlcmd','sqlite3','mongosh','diskpart','wmic','netsh','ftp','sftp',
+    'telnet','dc','ed','ex','openssl','tclsh','wish','expect','irb','jshell','julia',
+    'deno','bun','r','gdb','lldb','sqlplus','at','batch','crontab','mail','mailx',
+    'redis-cli','parallel'
+)
+
+# Closed DATA_STDIN_CONSUMERS allowlist (spec 3.4.1 branch 6, F9). Prefix groups
+# (ConvertFrom-*, ConvertTo-*, Select-*, Format-*, Out-*, Write-*, Export-*) are
+# matched separately via $script:DataStdinConsumerPrefixes.
+$script:DataStdinConsumers = @(
+    'foreach-object','where-object','get-member','get-unique','measure-object',
+    'sort-object','group-object','compare-object','tee-object','set-content',
+    'add-content',
+    'cat','head','tail','grep','egrep','fgrep','rg','findstr','sort','uniq','wc',
+    'cut','tr','paste','column','fold','fmt','nl','od','xxd','hexdump','sha256sum',
+    'sha1sum','md5sum','base64','jq','yq','more','less','clip','tee',
+    'sed','awk','gawk','mawk','nawk'
+)
+$script:DataStdinConsumerPrefixes = @(
+    'convertfrom-','convertto-','select-','format-','out-','write-','export-'
+)
+
+# Interpreter/wrapper heads (spec 3.4.2 xargs taint, P4; also 2.5h reject list).
+$script:ShellInterpWrapperHeads = @(
+    'bash','sh','zsh','dash','ksh','mksh','fish','csh','tcsh','pwsh','powershell',
+    'cmd','iex','invoke-expression','python','python3','py','node','ruby','perl',
+    'php','groovy','lua','rscript','osascript','cscript','wscript','env','sudo',
+    'doas','xargs','nohup','timeout','nice','ionice','stdbuf','setsid','exec',
+    'command','wsl','busybox','ssh','docker','kubectl'
+)
+
+# Unicode dash chars for flag normalization (ASCII-only source file).
+$script:UnicodeDashRegex = [regex]::new('[' + [char]0x2013 + [char]0x2014 + [char]0x2015 + ']')
+
+function New-ResolveContext {
+    <#
+    .SYNOPSIS
+        Build the per-sub-command stdin context (spec 3.4.1).
+    #>
+    param(
+        [bool]$HasStdinSource = $false,
+        $StdinText = $null,
+        [bool]$StdinIsLiteral = $false,
+        [bool]$IsPipelineSink = $false,
+        [string]$ResolvedExecutable = '',
+        [bool]$IsRemote = $false,
+        [int]$Depth = 0,
+        [bool]$ArgsFromStdin = $false
+    )
+    return [PSCustomObject]@{
+        HasStdinSource     = $HasStdinSource
+        StdinText          = $StdinText
+        StdinIsLiteral     = $StdinIsLiteral
+        IsPipelineSink     = $IsPipelineSink
+        ResolvedExecutable = $ResolvedExecutable
+        IsRemote           = $IsRemote
+        Depth              = $Depth
+        ArgsFromStdin      = $ArgsFromStdin
+    }
+}
+
+function Copy-ResolveContext {
+    param([PSCustomObject]$Ctx)
+    if (-not $Ctx) { return New-ResolveContext }
+    return New-ResolveContext -HasStdinSource $Ctx.HasStdinSource -StdinText $Ctx.StdinText `
+        -StdinIsLiteral $Ctx.StdinIsLiteral -IsPipelineSink $Ctx.IsPipelineSink `
+        -ResolvedExecutable $Ctx.ResolvedExecutable -IsRemote $Ctx.IsRemote `
+        -Depth $Ctx.Depth -ArgsFromStdin $Ctx.ArgsFromStdin
+}
+
+function ConvertTo-GateAsk {
+    param([string]$Command, [string]$Reason)
+    return [PSCustomObject]@{
+        Command        = $Command
+        Decision       = 'ask'
+        Reason         = $Reason
+        MatchedPattern = 'stdin-consumer-gate'
+        Risk           = 'unknown'
+        Tier           = 'unclassified'
+    }
+}
+
+function Get-SinkHeadInfo {
+    # Head token of a (possibly path/extension-quoted) program, canonicalized
+    # through $script:PsAliasCanonical, with Unicode dashes normalized on flags.
+    param([string]$Command)
+    $toks = @(Get-ShellTokens -Text $Command)
+    if ($toks.Count -eq 0) { return @{ Head = ''; Tokens = @() } }
+    # A quoted wrapper string can arrive as ONE token ("'sudo bash -s'"): the
+    # head is its first whitespace-delimited word.
+    $head = "$($toks[0])" -split '\s+' | Select-Object -First 1
+    $head = $head -replace '(?i)\\$', ''
+    $head = $head -replace '(?i)\.(exe|bat|cmd)$', ''
+    $head = $head -replace '^.*[\\/]', ''
+    $hl = $head.ToLowerInvariant()
+    if ($script:PsAliasCanonical.ContainsKey($hl)) { $hl = $script:PsAliasCanonical[$hl].ToLowerInvariant() }
+    $norm = @($toks | ForEach-Object { $script:UnicodeDashRegex.Replace("$_", '-') })
+    return @{ Head = $hl; Tokens = $norm }
+}
+
+function Expand-CommandWrapper {
+    <#
+    .SYNOPSIS
+        Peel local (and, with -ForSinkNormalization, remote) command wrappers
+        (spec 3.4.2, F6/P4/P6). Loops up to 5 layers.
+    .OUTPUTS
+        @{ CommandText; Ctx; Ask } - Ask is a resolution result to propagate
+        (denied-env-var / xargs-stdin-args fail-closed asks), else $null.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Command,
+        [PSCustomObject]$Ctx,
+        [Parameter(Mandatory = $true)][PSCustomObject]$Config,
+        [switch]$ForSinkNormalization
+    )
+    $cur = "$Command".Trim()
+    # Strip stdin MARKERS (heredoc/here-string/input-redirect) before wrapper
+    # peeling: the stdin SOURCE is already recorded in $Ctx; leaving the marker
+    # tokens in makes the sink head/operand analysis see '<<EOF' as an operand.
+    $cur = [regex]::Replace($cur, '<<<\s*(?:"[^"]*"|''[^'']*''|\S+)', ' ')
+    $cur = [regex]::Replace($cur, "<<-?\s*\\?(?:'[^']+'|`"[^`"]+`"|\w+)[\s\S]*$", ' ')
+    $cur = [regex]::Replace($cur, "(?<![0-9<&])<(?![<&(])\s*[^\s<>&|]+", ' ')
+    $cur = $cur -replace '\s{2,}', ' '
+    $cur = $cur.Trim()
+    $curCtx = Copy-ResolveContext -Ctx $Ctx
+    for ($layer = 0; $layer -lt 5; $layer++) {
+        $toks = @(Get-ShellTokens -Text $cur)
+        if ($toks.Count -eq 0) { break }
+        # Quoted wrapper strings arrive as one token ("'sudo bash -s'"): split
+        # the head token into head + implicit rest tokens.
+        $headParts = @("$($toks[0])" -split '\s+')
+        $head = $headParts[0] -replace '(?i)\.(exe|bat|cmd)$', ''
+        $head = $head -replace '^.*[\\/]', ''
+        $hl = $head.ToLowerInvariant()
+        $rest = @(@($headParts | Select-Object -Skip 1) + @($toks | Select-Object -Skip 1))
+        $next = $null
+
+        # ---- local wrappers ----
+        if ($hl -in @('sudo','doas')) {
+            $valueFlags = @('-u','-g','-p','-c','-h','--user','--group','--prompt','--chdir','--host','--close-from','--login-class','--other-user')
+            $i = 0
+            while ($i -lt $rest.Count -and $rest[$i].StartsWith('-')) {
+                $f = $rest[$i]; $i++
+                if ($valueFlags -contains $f -and $i -lt $rest.Count) { $i++ }
+            }
+            if ($i -lt $rest.Count -and $rest[$i] -eq '--') { $i++ }
+            if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue }
+            break
+        }
+        if ($hl -eq 'env') {
+            $i = 0
+            while ($i -lt $rest.Count) {
+                $t = $rest[$i]
+                if ($t -match '^([A-Za-z_][A-Za-z0-9_]*)=') {
+                    if (Test-DeniedEnvVarName -Name $Matches[1]) {
+                        return @{ CommandText = $cur; Ctx = $curCtx; Ask = [PSCustomObject]@{
+                            Command = $Command; Decision = 'ask'
+                            Reason = "denied env var in env wrapper: $($Matches[1]) (fail-closed)"
+                            MatchedPattern = 'denied-env-var'; Risk = 'unknown'; Tier = 'modifying'
+                        } }
+                    }
+                    $i++; continue
+                }
+                if ($t -eq '-S' -or $t -eq '--split-string') {
+                    if (($i + 1) -lt $rest.Count) { $cur = $rest[$i + 1]; break }
+                    break
+                }
+                if ($t.StartsWith('-')) { $i++; continue }
+                break
+            }
+            if ($i -lt $rest.Count -and -not $rest[$i].StartsWith('-')) {
+                $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue
+            }
+            if ($cur -ne "$Command".Trim()) { continue }
+            break
+        }
+        if ($hl -in @('nohup','time','setsid','builtin','exec')) {
+            $i = 0
+            while ($i -lt $rest.Count -and $rest[$i].StartsWith('-') -and $rest[$i].Length -gt 1) { $i++ }
+            if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue }
+            break
+        }
+        if ($hl -eq 'command') {
+            if ($rest.Count -ge 2 -and $rest[0] -in @('-v','-V')) {
+                return @{ CommandText = $cur; Ctx = $curCtx; Ask = [PSCustomObject]@{
+                    Command = $Command; Decision = 'allow'
+                    Reason = "command $($rest[0]) lookup (read-only)"
+                    MatchedPattern = 'command'; Risk = 'none'; Tier = 'read_only'
+                } }
+            }
+            $i = 0
+            while ($i -lt $rest.Count -and $rest[$i].StartsWith('-')) { $i++ }
+            if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue }
+            break
+        }
+        if ($hl -eq 'nice') {
+            $i = 0
+            while ($i -lt $rest.Count) {
+                if ($rest[$i] -eq '-n' -and ($i + 1) -lt $rest.Count) { $i += 2; continue }
+                if ($rest[$i] -match '^-n\d+$' -or $rest[$i] -match '^-\d+$') { $i++; continue }
+                if ($rest[$i].StartsWith('-')) { $i++; continue }
+                break
+            }
+            if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue }
+            break
+        }
+        if ($hl -eq 'ionice') {
+            $i = 0
+            while ($i -lt $rest.Count) {
+                if ($rest[$i] -in @('-c','-n') -and ($i + 1) -lt $rest.Count) { $i += 2; continue }
+                if ($rest[$i].StartsWith('-')) { $i++; continue }
+                break
+            }
+            if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue }
+            break
+        }
+        if ($hl -eq 'stdbuf') {
+            $i = 0
+            while ($i -lt $rest.Count) {
+                if ($rest[$i] -match '^-[ioe]' -and $rest[$i] -notmatch '=') { $i++; if ($i -lt $rest.Count -and -not $rest[$i].StartsWith('-')) { $i++ }; continue }
+                if ($rest[$i].StartsWith('-')) { $i++; continue }
+                break
+            }
+            if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue }
+            break
+        }
+        if ($hl -eq 'timeout') {
+            $i = 0
+            while ($i -lt $rest.Count) {
+                if ($rest[$i] -in @('-k','-s') -and ($i + 1) -lt $rest.Count) { $i += 2; continue }
+                if ($rest[$i].StartsWith('-')) { $i++; continue }
+                break
+            }
+            if ($i -lt $rest.Count -and $rest[$i] -match '^[\d.]+[smhd]?$') { $i++ }
+            if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue }
+            break
+        }
+        if ($hl -eq 'busybox') {
+            if ($rest.Count -ge 1) { $cur = ($rest -join ' '); continue }
+            break
+        }
+        if ($hl -eq 'wsl') {
+            $i = 0
+            while ($i -lt $rest.Count) {
+                $t = $rest[$i]
+                if ($t -in @('-d','-u','--cd','--user','--distribution') -and ($i + 1) -lt $rest.Count) { $i += 2; continue }
+                if ($t -in @('-e','--exec','--')) {
+                    $i++
+                    if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' ') }
+                    break
+                }
+                if ($t.StartsWith('-')) { $i++; continue }
+                break
+            }
+            if ($cur -ne "$Command".Trim()) { continue }
+            if ($i -lt $rest.Count) { $cur = ($rest[$i..($rest.Count - 1)] -join ' '); continue }
+            break
+        }
+
+        # ---- xargs (P4, V5-B4) ----
+        if ($hl -eq 'xargs') {
+            $i = 0
+            $replace = $null
+            while ($i -lt $rest.Count) {
+                $t = $rest[$i]
+                if ($t -match '^--replace(?:=(.*))?$') { if ($Matches[1]) { $replace = $Matches[1] } else { $replace = '{}' }; $i++; continue }
+                if ($t -eq '-I' -and ($i + 1) -lt $rest.Count) { $replace = $rest[$i + 1]; $i += 2; continue }
+                if ($t -match '^-I(.+)$') { $replace = $Matches[1]; $i++; continue }
+                if ($t -match '^-i(?:\[(.*)\])?$') { if ($Matches[1]) { $replace = $Matches[1] } else { $replace = '{}' }; $i++; continue }
+                if ($t -in @('-n','-L','-P','-d','-E','-s','-a') -and ($i + 1) -lt $rest.Count) { $i += 2; continue }
+                if ($t -in @('-l','0','--null','--verbose','--no-run-if-empty','-r')) { $i++; continue }
+                if ($t.StartsWith('-')) { $i++; continue }
+                break
+            }
+            $inner = if ($i -lt $rest.Count) { ($rest[$i..($rest.Count - 1)] -join ' ') } else { 'echo' }
+            $curCtx.ArgsFromStdin = $true
+            $curCtx.HasStdinSource = $false
+            $curCtx.StdinText = $null
+            $curCtx.IsPipelineSink = $false
+            $cur = $inner
+            # P4 / V5-B4 taint rules: (a) the replace-string lands in the inner
+            # PROGRAM token (xargs -I{} {} ...) or in ANY argument of an inner
+            # command whose head is an interpreter/wrapper; (b) the inner
+            # program is itself an interpreter/wrapper head (stdin lines get
+            # appended as arguments: 'echo evil.sh | xargs sh').
+            $ih = Get-SinkHeadInfo -Command $inner
+            $innerHead = $ih.Head
+            if ($innerHead -eq '') { $innerHead = 'echo' }
+            $tainted = ($script:ShellInterpWrapperHeads -contains $innerHead)
+            if (-not $tainted -and $replace) {
+                $ihToks = @($ih.Tokens)
+                $progTok = if ($ihToks.Count -gt 0) { "$($ihToks[0])" } else { '' }
+                if ($progTok -like "*$replace*") { $tainted = $true }
+                if (-not $tainted -and ($script:ShellInterpWrapperHeads -contains $innerHead)) {
+                    foreach ($at in @($ihToks | Select-Object -Skip 1)) {
+                        if ("$at" -like "*$replace*") { $tainted = $true; break }
+                    }
+                }
+            }
+            if ($tainted) {
+                return @{ CommandText = $cur; Ctx = $curCtx; Ask = [PSCustomObject]@{
+                    Command = $Command; Decision = 'ask'
+                    Reason = 'xargs builds command or code from stdin (fail-closed)'
+                    MatchedPattern = 'xargs-stdin-args'; Risk = 'high'; Tier = 'modifying'
+                } }
+            }
+            continue
+        }
+
+        # ---- remote wrappers (P6) - only for sink normalization ----
+        if ($ForSinkNormalization) {
+            if ($hl -eq 'ssh') {
+                $valueFlags = @('-p','-i','-l','-o','-F','-J','-L','-R','-D','-W','-b','-c','-E','-e','-m','-O','-Q','-S','-w')
+                $i = 0
+                while ($i -lt $rest.Count) {
+                    $t = $rest[$i]
+                    if ($valueFlags -contains $t) { $i += 2; continue }
+                    if ($t.StartsWith('-')) { $i++; continue }
+                    break
+                }
+                if ($i -lt $rest.Count -and $rest[$i] -eq '--') { $i++ }
+                if ($i -lt $rest.Count) { $i++ }   # host token
+                if ($i -lt $rest.Count) {
+                    $cmdStr = ($rest[$i..($rest.Count - 1)] -join ' ')
+                    $curCtx.IsRemote = $true
+                    $cur = $cmdStr
+                    continue
+                }
+                if ($curCtx.HasStdinSource) {
+                    $curCtx.IsRemote = $true
+                    $cur = 'bash'
+                    continue
+                }
+                break
+            }
+            if ($hl -eq 'docker' -and $rest.Count -ge 1 -and $rest[0] -eq 'exec') {
+                $r2 = @($rest | Select-Object -Skip 1)
+                $i = 0
+                while ($i -lt $r2.Count) {
+                    $t = $r2[$i]
+                    if ($t -in @('-i','--interactive','-t','-ti','-it','--tty')) { $i++; continue }
+                    if ($t -in @('-u','-w','-e','--user','--workdir','--env') -and ($i + 1) -lt $r2.Count) { $i += 2; continue }
+                    if ($t.StartsWith('-')) { $i++; continue }
+                    break
+                }
+                if ($i -lt $r2.Count) { $i++ }   # container token
+                if ($i -lt $r2.Count) {
+                    $curCtx.IsRemote = $true
+                    $cur = ($r2[$i..($r2.Count - 1)] -join ' ')
+                    continue
+                }
+                break
+            }
+            if ($hl -eq 'kubectl' -and $rest.Count -ge 1 -and $rest[0] -eq 'exec') {
+                $r2 = @($rest | Select-Object -Skip 1)
+                $i = 0
+                while ($i -lt $r2.Count) {
+                    $t = $r2[$i]
+                    if ($t -eq '--') { $i++; break }
+                    if ($t -in @('-i','--interactive','-t','--tty','-ti','-it')) { $i++; continue }
+                    if ($t -in @('-n','-c','--namespace','--container') -and ($i + 1) -lt $r2.Count) { $i += 2; continue }
+                    if ($t.StartsWith('-')) { $i++; continue }
+                    break
+                }
+                if ($i -lt $r2.Count -and $r2[$i] -ne '--') { $i++ }   # pod token
+                if ($i -lt $r2.Count -and $r2[$i] -eq '--') { $i++ }
+                if ($i -lt $r2.Count) {
+                    $curCtx.IsRemote = $true
+                    $cur = ($r2[$i..($r2.Count - 1)] -join ' ')
+                    continue
+                }
+                break
+            }
+        }
+
+        break
+    }
+    return @{ CommandText = $cur; Ctx = $curCtx; Ask = $null }
+}
+
+function Invoke-StdinConsumerGate {
+    <#
+    .SYNOPSIS
+        Step 0a Stdin-Consumer Gate (spec 3.4.1, branches 1-7).
+    .OUTPUTS
+        $null when the gate is inactive (continue normal resolution), else the
+        resolution result (ask or certified allow) to return.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Command,
+        [Parameter(Mandatory = $true)][string]$DomainLower,
+        [Parameter(Mandatory = $true)][PSCustomObject]$Ctx,
+        [Parameter(Mandatory = $true)][PSCustomObject]$Config
+    )
+
+    $sw = Expand-CommandWrapper -Command $Command -Ctx $Ctx -Config $Config -ForSinkNormalization
+    if ($sw.Ask) { return $sw.Ask }
+    $sinkCmd = $sw.CommandText
+    $sinkCtx = $sw.Ctx
+    if (-not $sinkCmd) { return ConvertTo-GateAsk -Command $Command -Reason 'empty stdin consumer (fail-closed)' }
+
+    $hi = Get-SinkHeadInfo -Command $sinkCmd
+    $head = $hi.Head
+    $toks = @($hi.Tokens)
+    $flags = @($toks | Select-Object -Skip 1)
+    if (-not $head) { return ConvertTo-GateAsk -Command $Command -Reason 'unresolvable stdin consumer head (fail-closed)' }
+
+    # A literal body is inspected even for REMOTE sinks (SG-35/36/39): the body
+    # classification runs with -IsRemote so local path policy cannot allow it.
+    $literalBody = [bool]($Ctx.StdinIsLiteral -and "$($Ctx.StdinText)".Trim())
+
+    # -- Branch 1: python family (Get-PythonInvocation + inline AST hook land in Slice 3) --
+    if ($head -in @('python','python3','py')) {
+        return ConvertTo-GateAsk -Command $Command -Reason 'python reads code from stdin (fail-closed)'
+    }
+
+    # -- Branch 2: POSIX/Unix shells --
+    if ($head -in @('bash','sh','zsh','dash','ash','ksh','mksh','fish','csh','tcsh')) {
+        $hasC = $false; $hasS = $false; $ops = @(); $seenDD = $false
+        foreach ($t in $flags) {
+            if ($seenDD) { $ops += $t; continue }
+            if ($t -eq '--') { $seenDD = $true; continue }
+            if ($t.StartsWith('-') -and $t.Length -gt 1) {
+                if ($t -cmatch '^-[a-zA-Z]*c[a-zA-Z]*$') { $hasC = $true }
+                if ($t -eq '-s' -or $t -eq '--stdin') { $hasS = $true }
+                continue
+            }
+            $ops += $t
+        }
+        if ($hasC) {
+            $Ctx | Add-Member -Force NoteProperty 'GateOffCodeWrapper' $true
+            return $null   # code-source flag: gate off (P3 inheritance in engine)
+        }
+        $op = $null
+        if ($hasS) { $op = $null }
+        elseif ($ops.Count -eq 1 -and $ops[0] -eq '-') { $op = $null }
+        elseif ($ops.Count -gt 0) { $op = $ops[0] }
+        if ($op -and $op -ne '-') {
+            return ConvertTo-GateAsk -Command $Command -Reason "shell script file execution not inspected: $op (fail-closed)"
+        }
+        if ($Ctx.StdinIsLiteral -and "$($Ctx.StdinText)".Trim()) {
+            $bodyRes = Invoke-ClassifyEngine -Command "$($Ctx.StdinText)" -Config $Config -ForceDomain 'linux' -IsRemote $sinkCtx.IsRemote -Depth ($Ctx.Depth + 1) -AllowArbitration $false
+            if ($bodyRes.Decision -eq 'allow') {
+                return [PSCustomObject]@{
+                    Command = $Command; Decision = 'allow'
+                    Reason = "$head stdin body: $($bodyRes.Reason)"
+                    MatchedPattern = $null; Risk = 'none'; Tier = 'read_only'
+                }
+            }
+            return ConvertTo-GateAsk -Command $Command -Reason "$head stdin body not read-only: $($bodyRes.Reason)"
+        }
+        return ConvertTo-GateAsk -Command $Command -Reason "$head reads code from stdin (fail-closed)"
+    }
+
+    # -- Branch 3: pwsh/powershell & Invoke-Expression/iex --
+    if ($head -in @('pwsh','powershell','iex','invoke-expression')) {
+        if ($head -in @('iex','invoke-expression')) {
+            if ($literalBody) {
+                $bodyRes = Invoke-ClassifyEngine -Command "$($Ctx.StdinText)" -Config $Config -ForceDomain 'powershell' -IsRemote $sinkCtx.IsRemote -Depth ($Ctx.Depth + 1) -AllowArbitration $false
+                if ($bodyRes.Decision -eq 'allow') {
+                    return [PSCustomObject]@{
+                        Command = $Command; Decision = 'allow'
+                        Reason = "$head stdin body: $($bodyRes.Reason)"
+                        MatchedPattern = $null; Risk = 'none'; Tier = 'read_only'
+                    }
+                }
+            }
+            return ConvertTo-GateAsk -Command $Command -Reason "$head executes stdin code (fail-closed)"
+        }
+        # pwsh/powershell token walk
+        $noExit = $false; $hasCodeFlag = $false; $codeArgDash = $false
+        $fileArg = $null; $positional = $null
+        $valueFlags = @('-executionpolicy','-ep','-ex','-workingdirectory','-wd','-configurationname','-config','-outputformat','-of','-inputformat','-if','-custompipename','-settingsfile','-windowstyle','-w')
+        $codeFlags = @('-command','-c','-commandwithargs','-cwa')
+        $exitFlags = @('-encodedcommand','-e','-ec','-enc','-version','-v','-help','-h','-?')
+        $seenDD = $false
+        for ($i = 1; $i -lt $toks.Count; $i++) {
+            $t = "$($toks[$i])"
+            if ($t -match '^(?:--|[-/])noe(?:x(?:i(?:t)?)?)?$') { $noExit = $true; continue }
+            if ($t -eq '--') { $seenDD = $true; continue }
+            if (-not $seenDD -and $t.StartsWith('-') -and $t.Length -gt 1) {
+                $fl = $t.ToLowerInvariant()
+                if ($codeFlags -contains $fl) {
+                    $hasCodeFlag = $true
+                    if (($i + 1) -lt $toks.Count -and "$($toks[$i + 1])" -eq '-') { $codeArgDash = $true }
+                    $i++
+                    continue
+                }
+                if ($exitFlags -contains $fl) { $hasCodeFlag = $true; if ($fl -in @('-encodedcommand','-e','-ec','-enc')) { $i++ }; continue }
+                if ($fl -in @('-file','-f')) { if (($i + 1) -lt $toks.Count) { $fileArg = "$($toks[$i + 1])" }; $i++; continue }
+                if ($valueFlags -contains $fl) { $i++; continue }
+                continue
+            }
+            if (-not $positional) { $positional = $t }
+        }
+        if (-not $noExit) {
+            $scriptOperand = $null
+            if ($fileArg -and $fileArg -ne '-') { $scriptOperand = $fileArg }
+            elseif ($positional -and $positional -ne '-') { $scriptOperand = $positional }
+            if ($scriptOperand) {
+                if (Test-TrustedProgram -Token $scriptOperand -Config $Config) { return $null }
+                return ConvertTo-GateAsk -Command $Command -Reason "PowerShell script file execution not inspected: $scriptOperand (fail-closed)"
+            }
+            if ($hasCodeFlag -and -not $codeArgDash) {
+                $Ctx | Add-Member -Force NoteProperty 'GateOffCodeWrapper' $true
+                return $null   # gate off (P3 inheritance in engine)
+            }
+        }
+        if ($literalBody) {
+            $bodyRes = Invoke-ClassifyEngine -Command "$($Ctx.StdinText)" -Config $Config -ForceDomain 'powershell' -IsRemote $sinkCtx.IsRemote -Depth ($Ctx.Depth + 1) -AllowArbitration $false
+            if ($bodyRes.Decision -eq 'allow') {
+                return [PSCustomObject]@{
+                    Command = $Command; Decision = 'allow'
+                    Reason = "$head stdin body: $($bodyRes.Reason)"
+                    MatchedPattern = $null; Risk = 'none'; Tier = 'read_only'
+                }
+            }
+            return ConvertTo-GateAsk -Command $Command -Reason "$head stdin body not read-only: $($bodyRes.Reason)"
+        }
+        return ConvertTo-GateAsk -Command $Command -Reason "$head reads code from stdin (fail-closed)"
+    }
+
+    # -- Branch 4: cmd (active whenever /c is absent; /k keeps the gate ON) --
+    if ($head -eq 'cmd') {
+        $hasSlashC = $false
+        foreach ($t in $flags) { if ($t -match '^/[cC]$') { $hasSlashC = $true; break } }
+        if ($hasSlashC) {
+            $Ctx | Add-Member -Force NoteProperty 'GateOffCodeWrapper' $true
+            return $null
+        }
+        if ($literalBody) {
+            $bodyRes = Invoke-ClassifyEngine -Command "$($Ctx.StdinText)" -Config $Config -ForceDomain 'dos_cmd' -Depth ($Ctx.Depth + 1) -AllowArbitration $false
+            if ($bodyRes.Decision -eq 'allow') {
+                return [PSCustomObject]@{
+                    Command = $Command; Decision = 'allow'
+                    Reason = "cmd stdin body: $($bodyRes.Reason)"
+                    MatchedPattern = $null; Risk = 'none'; Tier = 'read_only'
+                }
+            }
+            return ConvertTo-GateAsk -Command $Command -Reason "cmd stdin body not read-only: $($bodyRes.Reason)"
+        }
+        return ConvertTo-GateAsk -Command $Command -Reason 'cmd reads commands from stdin (fail-closed)'
+    }
+
+    # -- Branch 5: always-ask code/DB/JVM/command-language sinks --
+    if ($script:StdinProgramSinks -contains $head) {
+        $reasonExtra = ''
+        if ($Ctx.StdinIsLiteral -and "$($Ctx.StdinText)".Trim()) {
+            $bodyRes = Invoke-ClassifyEngine -Command "$($Ctx.StdinText)" -Config $Config -IsRemote $sinkCtx.IsRemote -Depth ($Ctx.Depth + 1) -AllowArbitration $false
+            if ($bodyRes.Decision -eq 'allow') { $reasonExtra = " (stdin body: $($bodyRes.Reason))" }
+        }
+        return ConvertTo-GateAsk -Command $Command -Reason "$head reads commands or code from stdin (fail-closed)$reasonExtra"
+    }
+
+    # -- Branch 6: closed DATA_STDIN_CONSUMERS allowlist --
+    $isData = $false
+    if ($script:DataStdinConsumers -contains $head) {
+        if ($head -in @('sed','awk','gawk','mawk','nawk')) {
+            $bad = $false
+            foreach ($t in $flags) { if ($t -match '^-[fE]' -or $t -match '^--(file|exec)$') { $bad = $true; break } }
+            if (-not $bad) { $isData = $true }
+        }
+        elseif ($head -eq 'cat') {
+            $hasFileOp = $false
+            foreach ($t in $flags) { if (-not $t.StartsWith('-') -and -not $t.StartsWith('<')) { $hasFileOp = $true; break } }
+            if (-not $hasFileOp) { $isData = $true }
+        }
+        else { $isData = $true }
+    }
+    if (-not $isData) {
+        foreach ($pfx in $script:DataStdinConsumerPrefixes) {
+            if ($head.StartsWith($pfx)) { $isData = $true; break }
+        }
+    }
+    if ($isData) {
+        $Ctx.HasStdinSource = $false
+        $Ctx.StdinText = $null
+        $Ctx.IsPipelineSink = $false
+        return $null
+    }
+
+    # -- Branch 7: non-interpreter fallback (explicit read_only only) --
+    $clearCtx = New-ResolveContext -IsRemote $sinkCtx.IsRemote -Depth $Ctx.Depth
+    $res = Resolve-Command -Command $sinkCmd -Domain $DomainLower -Config $Config -IsRemote $sinkCtx.IsRemote -Ctx $clearCtx
+    $srcVal = ''
+    if ($res.PSObject.Properties['Source']) { $srcVal = "$($res.Source)" }
+    if ($res.Decision -eq 'allow' -and "$($res.Tier)" -eq 'read_only' -and $srcVal -ne 'structural') {
+        # Spec 3.4.1 branch 7: a literal stdin body may ONLY enrich the Reason.
+        # The certification is that the CONSUMER itself is an explicit
+        # read_only program; a body allow can never flip a non-certified
+        # consumer into an allow (that path is the ConvertTo-GateAsk below).
+        if ($Ctx.StdinIsLiteral -and "$($Ctx.StdinText)".Trim()) {
+            $bodyRes = Invoke-ClassifyEngine -Command "$($Ctx.StdinText)" -Config $Config -IsRemote $sinkCtx.IsRemote -Depth ($Ctx.Depth + 1) -AllowArbitration $false
+            if ($bodyRes.Decision -eq 'allow') {
+                $res | Add-Member -Force NoteProperty 'Reason' "$($res.Reason) (stdin body: $($bodyRes.Reason))"
+            }
+        }
+        return $res
+    }
+    return ConvertTo-GateAsk -Command $Command -Reason "$head stdin consumer not certified read-only (fail-closed)"
+}
+
+# =============================================================================
 # Resolve-ShellBody
 #
 # Shared fail-closed body classifier for shell structural fragments
@@ -102,7 +718,8 @@ function Resolve-ShellBody {
         [string]$Body,
         [string]$Domain,
         [string]$Label,
-        [Parameter(Mandatory = $true)][PSCustomObject]$Config
+        [Parameter(Mandatory = $true)][PSCustomObject]$Config,
+        [PSCustomObject]$Ctx = $null
     )
     $trim = "$Body".Trim()
     if ($trim -eq '') { return $null }
@@ -113,7 +730,7 @@ function Resolve-ShellBody {
         # A structural fragment left over by the split (done/fi/then/else)
         # is inert and resolves to its own allow; a nested loop or
         # conditional chunk re-enters step 2.5c.
-        $r = Resolve-Command -Command $segText -Domain $seg.Domain -Config $Config
+        $r = Resolve-Command -Command $segText -Domain $seg.Domain -Config $Config -Ctx $Ctx
         if ($r.Decision -eq 'ask') {
             return New-ResolutionResult -Decision "ask" -Reason "$($r.Reason) (inside $Label)" -MatchedPattern $r.MatchedPattern -Risk $r.Risk
         }
@@ -172,14 +789,20 @@ function Resolve-Command {
         # CWD / temp) must NOT auto-allow deletions that run remotely — the target
         # is not on this machine. Step 0g-delete skips remote sub-commands so they
         # fall through to the existing tiers (pre-change ask behavior preserved).
-        [bool]$IsRemote = $false
+        [bool]$IsRemote = $false,
+
+        # v6 Slice 1b (spec 3.4.1): per-sub-command stdin context. Every internal
+        # recursion MUST forward it (enforced by SRC-1b-Ctx-forwarding-scan).
+        [PSCustomObject]$Ctx = $null
     )
+
+    if ($null -eq $Ctx) { $Ctx = New-ResolveContext -IsRemote $IsRemote }
 
     # -------------------------------------------------
     # Helper: build the standard return object
     # -------------------------------------------------
     function New-ResolutionResult {
-        param([string]$Decision, [string]$Reason, [string]$MatchedPattern, [string]$Risk, [string]$Tier = '', [switch]$OverrideLlm)
+        param([string]$Decision, [string]$Reason, [string]$MatchedPattern, [string]$Risk, [string]$Tier = '', [switch]$OverrideLlm, [string]$Source = '')
         $obj = [PSCustomObject]@{
             Command        = $Command
             Decision       = $Decision
@@ -187,6 +810,12 @@ function Resolve-Command {
             MatchedPattern = $MatchedPattern
             Risk           = $Risk
             Tier           = $Tier
+        }
+        # v6 (spec 3.4.1 branch 7): structural-tier allows carry Source='structural'
+        # so the gate fallback can reject them (only explicit config read_only may
+        # certify a stdin consumer). Property ABSENT otherwise (byte-identical).
+        if ($Source) {
+            $obj | Add-Member -MemberType NoteProperty -Name 'Source' -Value $Source
         }
         # normal_override_llm (2026-10-16, A4): stamped ONLY on gated allow results
         # whose effective strictness is 'normal_override_llm'. Property ABSENT for
@@ -208,6 +837,10 @@ function Resolve-Command {
     # Step 0: Normalize domain name to lowercase, then case-insensitive lookup
     # -------------------------------------------------
     $domainLower = $Domain.ToLowerInvariant()
+    # v6: Get-CommandDomain's legacy 'dos' tag (cmd /c prefix, DOS markers) maps
+    # onto the DOS_CMD config domain; without this alias every cmd /c command
+    # would die at unknown_domain before the Step 0c unwrap could normalize it.
+    if ($domainLower -eq 'dos') { $domainLower = 'dos_cmd' }
     $domainKey = $null
     foreach ($key in $Config.commands.PSObject.Properties.Name) {
         if ($key.ToLowerInvariant() -eq $domainLower) {
@@ -216,11 +849,44 @@ function Resolve-Command {
         }
     }
 
+    # -------------------------------------------------
+    # Step 0a (v6, spec 3.4.1): Stdin-Consumer Gate. Runs BEFORE the domain-key
+    # lookup, variable-assignment strip, sudo strip, trusted-program and delete
+    # tiers so no code-executing sink can be allowed by a later tier while stdin
+    # carries code (and so remote wrappers like 'docker exec -i ctr sh <<EOF'
+    # reach the gate's wrapper peeling instead of dying at unknown_domain).
+    # -------------------------------------------------
+    if ($Ctx.HasStdinSource -or $Ctx.IsPipelineSink -or $null -ne $Ctx.StdinText) {
+        $gateResult = Invoke-StdinConsumerGate -Command $Command -DomainLower $domainLower -Ctx $Ctx -Config $Config
+        if ($gateResult) { return $gateResult }
+    }
+
     if (-not $domainKey) {
         return New-ResolutionResult -Decision "ask" -Reason "unknown domain: $Domain" -MatchedPattern $null -Risk "unknown" -Tier "unknown_domain"
     }
 
     $domainConfig = $Config.commands.$domainKey
+
+    # -------------------------------------------------
+    # Step 0c-unwrap (v6): cmd /c <inner> -> re-detect domain of the inner command.
+    # The legacy 'dos' domain tag never resolves (config key is DOS_CMD), so an
+    # unquoted "cmd /c echo hi" must unwrap here (Find-NestedCommands only handles
+    # quoted inners).
+    # -------------------------------------------------
+    if ($Command -match '^\s*cmd\s+/c\s+(.+)$') {
+        $innerCmd = $Matches[1].Trim()
+        if ($innerCmd -match '^"(.+)"$') { $innerCmd = $Matches[1] }
+        if ($innerCmd) {
+            # cmd /c <string> executes the STRING, not stdin: the outer stdin
+            # is not forwarded as code, so clear the stdin context (SG-07).
+            $Ctx.HasStdinSource = $false
+            $Ctx.StdinText = $null
+            $Ctx.StdinIsLiteral = $false
+            $Ctx.IsPipelineSink = $false
+            $redetectedDomain = Get-CommandDomain -Command $innerCmd
+            return Resolve-Command -Command $innerCmd -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
+        }
+    }
 
     # -------------------------------------------------
     # Step 0b: Variable assignment strip (domain-agnostic)
@@ -232,7 +898,7 @@ function Resolve-Command {
         $strippedCmd = $Command -replace '^\s*\$[\w:]+\s*=\s*', ''
         if ($strippedCmd -and $strippedCmd -ne $Command) {
             $redetectedDomain = Get-CommandDomain -Command $strippedCmd
-            return Resolve-Command -Command $strippedCmd -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote
+            return Resolve-Command -Command $strippedCmd -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
         }
     }
 
@@ -262,7 +928,7 @@ function Resolve-Command {
             $remainingCommand = ($tokens[$startIdx..($tokens.Count - 1)] -join ' ').Trim()
             if ($remainingCommand) {
                 $redetectedDomain = Get-CommandDomain -Command $remainingCommand
-                return Resolve-Command -Command $remainingCommand -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote
+                return Resolve-Command -Command $remainingCommand -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
             }
         }
     }
@@ -315,7 +981,7 @@ function Resolve-Command {
         # If it would leave bare "aws" (e.g., "aws --version"), keep the original
         # command so explicit read_only entries like "aws --version" can match.
         if ($awsNormalized -ne $Command.Trim() -and ($awsNormalized -split '\s+').Count -ge 2) {
-            return Resolve-Command -Command $awsNormalized -Domain $Domain -Config $Config -IsRemote $IsRemote
+            return Resolve-Command -Command $awsNormalized -Domain $Domain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
         }
     }
 
@@ -372,7 +1038,7 @@ function Resolve-Command {
             # pattern (not the 'regex:' marker) in the human-facing reason.
             $isRegexTrust = $trustedProg.StartsWith('regex:')
             $trustDisplay = if ($isRegexTrust) { $trustedProg.Substring(6) } else { $trustedProg }
-            $modToken = Test-StatementContainsModifying -ArgsText $rest -Config $Config
+            $modToken = Test-StatementContainsModifying -ArgsText $rest -Config $Config -Ctx $Ctx
             if ($modToken) {
                 return New-ResolutionResult -Decision "ask" `
                     -Reason "trusted program '$trustDisplay' invoked with modifying arg '$modToken'" `
@@ -409,7 +1075,7 @@ function Resolve-Command {
         $newCmd = if ($rest) { "$programName $rest" } else { $programName }
         if ($newCmd -ne $Command.Trim()) {
             $redetectedDomain = Get-CommandDomain -Command $newCmd
-            return Resolve-Command -Command $newCmd -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote
+            return Resolve-Command -Command $newCmd -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
         }
     }
 
@@ -424,7 +1090,7 @@ function Resolve-Command {
     #   path check. If NO target can be extracted the branch does NOT decide —
     #   the command falls through to the existing tiers (today's behavior).
     # -------------------------------------------------
-    if ($firstToken -and -not $IsRemote -and -not $script:TokenizerDivergence) {
+    if ($firstToken -and -not $IsRemote -and -not $Ctx.ArgsFromStdin -and -not $script:TokenizerDivergence) {
         # R2: local deletions only. A remote sub-command (ssh / docker exec /
         # kubectl exec) deletes on ANOTHER host, so this machine's editable_paths /
         # CWD / temp policy must not auto-allow it — skip the carve-out and let the
@@ -878,7 +1544,7 @@ function Resolve-Command {
 
         # 2.5a: Comment lines are always safe
         if ($firstWord.StartsWith('#')) {
-            return New-ResolutionResult -Decision "allow" -Reason "shell comment" -MatchedPattern '#' -Risk "none"
+            return New-ResolutionResult -Decision "allow" -Reason "shell comment" -MatchedPattern '#' -Risk "none" -Tier "read_only" -Source 'structural'
         }
 
         # 2.5b: Case pattern arms (e.g., *"error"*), "pattern"), *) etc.)
@@ -891,11 +1557,11 @@ function Resolve-Command {
             if ($firstWord.StartsWith('(')) {
                 $subInner = (($Command.Trim() -replace '^\(', '') -replace '\)$', '')
                 if ($subInner -match '\s') {
-                    $subResult = Resolve-ShellBody -Body $subInner -Domain $Domain -Label '(...)' -Config $Config
+                    $subResult = Resolve-ShellBody -Body $subInner -Domain $Domain -Label '(...)' -Config $Config -Ctx $Ctx
                     if ($null -ne $subResult) { return $subResult }
                 }
             }
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (case pattern arm)" -MatchedPattern $firstWord -Risk "none"
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (case pattern arm)" -MatchedPattern $firstWord -Risk "none" -Source 'structural'
         }
 
         # 2.5c: Shell flow-control keywords
@@ -955,40 +1621,40 @@ function Resolve-Command {
 
             $bodyTrim = "$bodyText".Trim()
             if ($bodyTrim -ne '' -and $bodyTrim -ne $firstWord -and $bodyTrim -ne $Command.Trim()) {
-                $bodyResult = Resolve-ShellBody -Body $bodyTrim -Domain $Domain -Label $firstWord -Config $Config
+                $bodyResult = Resolve-ShellBody -Body $bodyTrim -Domain $Domain -Label $firstWord -Config $Config -Ctx $Ctx
                 if ($null -ne $bodyResult) { return $bodyResult }
             }
 
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (shell flow-control keyword)" -MatchedPattern $firstWord -Risk "none"
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (shell flow-control keyword)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only" -Source 'structural'
         }
 
         # 2.5d: Shell safe builtins
         if ($firstWord -in $shellSafeKeywords) {
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (shell builtin)" -MatchedPattern $firstWord -Risk "none"
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (shell builtin)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only" -Source 'structural'
         }
 
         # 2.5e: Function definition header: func_name() { or function name {
         if ($firstWord -match '^\w+\(\)' -or ($Command.Trim() -match '^function\s+\w+\s*\{')) {
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (function definition)" -MatchedPattern $firstWord -Risk "none"
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (function definition)" -MatchedPattern $firstWord -Risk "none" -Source 'structural'
         }
 
         # 2.5f: Closing braces / standalone braces (function body delimiters)
         if ($firstWord -eq '}') {
-            return New-ResolutionResult -Decision "allow" -Reason "closing brace (function end)" -MatchedPattern '}' -Risk "none"
+            return New-ResolutionResult -Decision "allow" -Reason "closing brace (function end)" -MatchedPattern '}' -Risk "none" -Tier "read_only" -Source 'structural'
         }
 
         # 2.5g: Linux variable assignment stripping: VAR=value, VAR="...", VAR=$(...)
         if ($firstWord -match '^[A-Za-z_]\w*=') {
             $stripped = $Command.Trim() -replace '^[A-Za-z_]\w*=(("[^"]*"|''[^'']*''|\$\([^)]*\)|\S*)\s*)+', ''
             if (-not $stripped) {
-                return New-ResolutionResult -Decision "allow" -Reason "$firstWord (variable assignment)" -MatchedPattern $firstWord -Risk "none"
+                return New-ResolutionResult -Decision "allow" -Reason "$firstWord (variable assignment)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only" -Source 'structural'
             }
             # Re-classify the command after variable assignment
-            $innerResult = Resolve-Command -Command $stripped -Domain $Domain -Config $Config
+            $innerResult = Resolve-Command -Command $stripped -Domain $Domain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
             if ($innerResult.Decision -eq 'ask') {
                 return New-ResolutionResult -Decision "ask" -Reason "$($innerResult.Reason) (after var assignment)" -MatchedPattern $innerResult.MatchedPattern -Risk $innerResult.Risk
             }
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord $($innerResult.Reason) (after var assignment)" -MatchedPattern $firstWord -Risk "none"
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord $($innerResult.Reason) (after var assignment)" -MatchedPattern $firstWord -Risk "none" -Source 'structural'
         }
 
         # 2.5h: Standalone heredoc delimiters / markers (single bare word, no args).
@@ -1001,9 +1667,11 @@ function Resolve-Command {
         # binaries reach the generic 'unknown command' ask fail-closed.
         $bareToken = $Command.Trim()
         if ($bareToken -notmatch '\s' -and $bareToken -notmatch '[()]' -and $bareToken -notmatch '::' -and $bareToken -notmatch '\.' -and $bareToken -notmatch '-') {
-            # v6 P8: marker allows are explicitly read_only so every subresult
-            # carries a tier (DOM-22 trailing-quote segment).
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (heredoc delimiter or marker)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only"
+            # v6 P8: marker allows are stamped Source='structural' so Step 0a
+            # Branch 7 can never use them to certify a stdin-carrying command,
+            # and are explicitly read_only so every subresult carries a tier
+            # (DOM-22 trailing-quote segment).
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (heredoc delimiter or marker)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only" -Source 'structural'
         }
 
         # 2.5i: User-defined shell function calls — when the first word looks
@@ -1016,11 +1684,11 @@ function Resolve-Command {
         if ($firstWord -match '^[a-z][a-z0-9_]*_[a-z0-9_]+$') {
             $funcArgs = ($Command.Trim() -replace "^$firstWord\s*", '')
             if (-not $funcArgs) {
-                return New-ResolutionResult -Decision "allow" -Reason "$firstWord (user function call, no args)" -MatchedPattern $firstWord -Risk "none"
+                return New-ResolutionResult -Decision "allow" -Reason "$firstWord (user function call, no args)" -MatchedPattern $firstWord -Risk "none" -Source 'structural'
             }
             $firstArg = ($funcArgs.Trim() -split '\s+')[0]
             if ($firstArg -match '^[/~.]' -or $firstArg -match '^\d+$' -or $firstArg -match '^-') {
-                return New-ResolutionResult -Decision "allow" -Reason "$firstWord (user function call)" -MatchedPattern $firstWord -Risk "none"
+                return New-ResolutionResult -Decision "allow" -Reason "$firstWord (user function call)" -MatchedPattern $firstWord -Risk "none" -Source 'structural'
             }
         }
     }
@@ -1203,7 +1871,7 @@ function Test-StatementContainsModifying {
         args correctly returns 'allow', not 'ask'). Termination is guaranteed:
         each suffix is strictly shorter than its parent.
     #>
-    param([string]$ArgsText, [PSCustomObject]$Config)
+    param([string]$ArgsText, [PSCustomObject]$Config, [PSCustomObject]$Ctx = $null)
 
     if ([string]::IsNullOrWhiteSpace($ArgsText)) { return $null }
 
@@ -1212,7 +1880,7 @@ function Test-StatementContainsModifying {
         $suffix = (($tokens[$i..($tokens.Count - 1)]) -join ' ').Trim()
         if (-not $suffix) { continue }
         $dom = Get-CommandDomain -Command $suffix
-        $r = Resolve-Command -Command $suffix -Domain $dom -Config $Config
+        $r = Resolve-Command -Command $suffix -Domain $dom -Config $Config -Ctx $Ctx
         # "Modifying" iff ask AND a real (non-empty) MatchedPattern. The unknown
         # fallback carries Decision='ask' with an empty MatchedPattern; an empty
         # string is NOT $null, so IsNullOrWhiteSpace (not `$null -ne`) is required
