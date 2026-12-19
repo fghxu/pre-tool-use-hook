@@ -145,12 +145,12 @@ Why allowed today: `-c` and `--exec-path=` are ignored as benign global flags in
 
 ```powershell
 git log --grep='x<U+2019>;Remove-Item C:\temp\x -Recurse;<U+2019>'
-git log --grep=a'b; Remove-Item C:\temp\x -Recurse     [Note: '`' is PowerShell backtick + single-quote]
+git log --grep=a`'b; Remove-Item C:\temp\x -Recurse     [Note: `' is PowerShell backtick + single-quote]
 git log --grep=a\'b; rm -rf /etc/nginx                [Note: \' is Bash backslash + single-quote]
 git status & rm -rf /etc/nginx                        [Note: lone & background separator]
 ```
 
-Why allowed today: Split-NotInQuotes misses Unicode smart quotes (U+2018 through U+201E), PowerShell backtick escapes (`'`), Bash backslash escapes (`\'`), and lone `&` separators.
+Why allowed today: Split-NotInQuotes misses Unicode smart quotes (U+2018 through U+201E), PowerShell backtick escapes (`` `' ``), Bash backslash escapes (`\'`), and lone `&` separators.
 
 13. **ForEach-Object -MemberName mutating method calls (V3-B4, F4):**
 
@@ -243,8 +243,8 @@ Double-quoted Form 1 regex (forbids $ and ` and \ and " and ! and % and smart qu
 
 - **Slice 0:** Baseline capture under powershell.exe 5.1 and pwsh 7.
 - **Slice 0.5:** F12 TestRunner assertion attributes + meta-tests.
-- **Slice 1a:** F1 dual-view tokenization + non-leading lone `&` rule (V4-M1). OQ1 budget: 0 regressions on baseline suites, and 2% new asks on the **2026-12-01..17** read-only corpus (excluding 2026-12-18* live review-probe logs) before narrowing PS union to cmdlet/alias/CLI heads.
-- **Slice 1b:** F3 zero-diff Invoke-ClassifyEngine refactor + F2 `$Ctx` at Step 0a covering pipes, `<<`, `<<<`, `<`, wrapper stdin inheritance (P3), `--noexit`/`-noe` (P3), script-operand guard (P2), and remote-sink peeling (P6).
+- **Slice 1a:** F1 dual-view tokenization + non-leading lone `&` rule (V4-M1). OQ1 budget: 0 regressions on baseline suites, and `<= 2%` new asks on the **2026-12-01..17** read-only corpus (excluding 2026-12-18* live review-probe logs) before narrowing PS union to cmdlet/alias/CLI heads.
+- **Slice 1b:** F3 zero-diff Invoke-ClassifyEngine refactor + F2 `$Ctx` at Step 0a covering pipes, `<<`, `<<<`, `<`, wrapper stdin inheritance (P3), `--noexit`/`-noe` (P3), script-operand guard (P2), remote-sink peeling (P6) and `STDIN_PROGRAM_SINKS` + `Source = 'structural'` Branch 7 guard (P8).
 - **Slice 1c:** P1 provider-cmdlet gate, P2 pwsh positional scripts, F4 binder, F6 general wrapper unwrap + P4 xargs taint + closed-option `-lc` bundles (V4-M3) + P5 awk/sed program gate, F7 standalone `{` brace rule, hardened Test-SafeAst, F10 env + set.
 - **Slice 2:** CLI_Tools engine + `"position": "global"` + `"regex_outside"` + P7 `--exec-path` rule.
 - **Slice 3:** `src/py_ast_check.py` + `Get-PythonInvocation` (`-i` inspect guard P3) + F11 module-data prefix rule.
@@ -341,7 +341,7 @@ Plus `$env:<NAME> =` only when `<NAME>` does NOT match `denied_env_vars_regex`. 
    - Extract leading command token via:
 
 ```text
-^([A-Za-z][\w-]*[%])?(?=$|[\s\(\{'"`;|])
+^([A-Za-z][\w-]*|%)(?=$|[\s\(\{'";\|])
 [Stops at end-of-string, whitespace, (, {, ', ", ;, or | -- so Write-Host("x") matches Write-Host]
 ```
 
@@ -355,7 +355,7 @@ Plus `$env:<NAME> =` only when `<NAME>` does NOT match `denied_env_vars_regex`. 
 - Rejects paths/extensions; lowercase Linux tools like `ssh-keyscan`, `docker-compose`, `mem0-companion` (with digit 0) stay `'linux'`, while rare PS-verb-prefixed Linux tools (`update-alternatives`, `select-editor`) route `'powershell'` --> `unregistered_verb`/modifying (ask, fail-closed).
 
 3. **Step 2 -- Dual-View Single-Command CLI and DOS Sovereignty (V3-B1, V4-M1, F1):**
-   - Calls `Get-CommandViews $trimmed`: applies ONLY when `$trimmed` does NOT start with `@'` or `@"` (or smart-quote equivalents `^@[^\u2018-\u201E]`) AND both the Bash view (`Split-BashTopLevel` == 1 segment, respecting `\'`, `$'...'`, and non-leading lone `&` -- never splitting a command-initial PowerShell `&` or `.` call/dot operator, V4-M1) and the PowerShell view (either parse error, OR 1 single-element non-background `PipelineAst` with zero smart-quote/backtick divergence) agree there is exactly 1 command.
+   - Calls `Get-CommandViews $trimmed`: applies ONLY when `$trimmed` does NOT start with `@'` or `@"` (or smart-quote equivalents `^@['"\u2018-\u201E]`) AND both the Bash view (`Split-BashTopLevel` == 1 segment, respecting `\'`, `$'...'`, and non-leading lone `&` -- never splitting a command-initial PowerShell `&` or `.` call/dot operator, V4-M1) and the PowerShell view (either parse error, OR 1 single-element non-background `PipelineAst` with zero smart-quote/backtick divergence) agree there is exactly 1 command.
    - Checks `$script:KnownBinaryPrefixes` --> `$script:DosMarkerRegex` --> `$script:ConfiguredCliHeads` (`'linux'`).
    - On the non-PowerShell decomposition path, `Split-Commands` splits at the union of smart-quote-aware `Split-NotInQuotes` and `Split-BashTopLevel` (including non-leading lone `&`), `Split-SubshellCommands` extracts `$(...)`, `<(...)`, `>(...)`, and paired bash `` `...` `` backtick spans (V4-B2, Review-v4 Section 3), and `Invoke-ClassifyEngine` unions any extra `CommandAst`s when `PsOk` (F1).
 
@@ -383,9 +383,9 @@ Plus `$env:<NAME> =` only when `<NAME>` does NOT match `denied_env_vars_regex`. 
 1. **Gate Position, All Stdin Sources, and $Ctx Forwarding (V3-B3, V4-B2, F2):**
    - All stdin/remote/depth metadata travels in one `$Ctx` object (`New-ResolveContext`), including `HasStdinSource` covering all ways a command receives stdin:
      - Pipeline stage (`idx >= 1`)
-     - Heredoc: `(?<!\<)(?<!-)(?<!\s*)(['"]?)([A-Za-z_]\w*)\2`
+     - Heredoc: `(?<!<)<<(?!<)(-?)\s*(['"]?)([A-Za-z_]\w*)\2`
      - Here-string: `0?<<< WORD`
-     - File/fd input redirect: `0?<(?![<(]&?)\s*` and `0?<&[0-9-]+` (outside `[[ ... ]]` and `(( ... ))`)
+     - File/fd input redirect: `0?<(?![<>(&])\s*<file>` and `0?<&[0-9-]+` (outside `[[ ... ]]` and `(( ... ))`)
      - Inherited outer stdin through `-c` / `-Command` / `/c` wrappers (P3)
    - The Stdin-Consumer Gate runs at **Step 0a** of `Resolve-Command` whenever `$Ctx.HasStdinSource` is true (before Step 0b `$var=` strip, Step 0c wrapper unwrap, and Step 0f `trusted_programs`), with an automated source-scan test verifying every recursive `Resolve-Command` call forwards `-Ctx`.
 
@@ -397,19 +397,19 @@ Plus `$env:<NAME> =` only when `<NAME>` does NOT match `denied_env_vars_regex`. 
      - xargs (P4, V5-B4): skips xargs flags (`-n`, `-L`, `-I`, `-P`, `-d`, `-E`, `-s`, `-a`, `-i`, `-l` [lowercase L], `--replace`), sets `ArgsFromStdin = $true` (skipping `editable_delete`), and returns immediate ask (`MatchedPattern = 'xargs-stdin-args'`) when EITHER (a) `-I` / `-i` / `--replace` placeholder `R` appears in the inner program token (`xargs -I{} {}`) or in any arg of a shell/interpreter/wrapper, OR (b) the unwrapped inner program is itself a shell/interpreter/wrapper (`echo evil.sh | xargs sh`, `xargs python -c` -- V5-R4, V5-R4b).
 
 3. **Bundled -lc Wrappers (Closed Option List), Script Operands, and Stdin Inheritance (V4-M3, P2, P3):**
-   - `Find-NestedCommands` and `Get-AstWrapperInnerCommands` accept a closed pre-`-c` option set (`--login`, `--norc`, `--noprofile`, `--posix`, `-l`, `-i`, `-e`, `-u`, `-x`, `-f`, `-n`, `-v`, `-o` -- rejecting `--rcfile` and `--init-file`) + `-c` or short-flag bundle containing `c` (`^-[a-zA-Z]*c[a-zA-Z]*$`), stamping `IsTerminal = $true` on literal AST extractions (V4-R5, V4-R5b).
+   - `Find-NestedCommands` and `Get-AstWrapperInnerCommands` accept a closed pre-`-c` option set (`--login`, `--norc`, `--noprofile`, `--posix`, `-l`, `-i`, `-e`, `-u`, `-x`, `-f`, `-n`, `-v`, `-o <ident>` -- rejecting `--rcfile` and `--init-file`) + `-c` or short-flag bundle containing `c` (`^-[a-zA-Z]*c[a-zA-Z]*$`), stamping `IsTerminal = $true` on literal AST extractions (V4-R5, V4-R5b).
    - **Wrapper stdin inheritance (P3) & Explicit-Only Branch 7 Fallback (P8):** When an outer `-c` / `-Command` / `/c` wrapper has `HasStdinSource` and its own gate is off, top-level inner commands with no stdin source of their own inherit the outer stdin context (`Get-Content .\evil.sh | bash -c bash` --> ask, V5-R3c; `'x' | pwsh -NoProfile -Command 'Get-Date'` --> allow via Step 0a Branch 7 explicit configured `read_only` check where `Tier == 'read_only' AND Source != 'structural'`, V5-R3d / V6-R5; Step 2.5 structural allows, `strictness_gated`, `editable_path`, and `STDIN_PROGRAM_SINKS` like diskpart/wmic/netsh/dc/tclsh/irb/at always ask -- P8, V6-R1..V6-R4).
    - **Positional script operands (P2):** In Step 0a Branch 2, POSIX shells with a script operand (`./evil.sh`, `/dev/stdin`, `<(...)`) always return `ConvertTo-GateAsk` (`'echo hi' | bash ./evil.sh` --> ask, V5-R2). For pwsh / powershell, positional non-flag operands (`pwsh -NoProfile .\evil.ps1`) feed script-drilldown / `trusted_programs` or fail closed ask (never certified via piped stdin -- V5-R2b, V5-R2c).
 
 4. **awk and sed Program Inspection (V4-M4, P5):**
-   - `Test-AwkSedSafety` collects awk `-e` / `--source` program texts (or first positional; `-f` and `-E` files ask), blanks `"..."` strings and **regex-position-only** `/.../` literals (at start or after `(`, `{`, `}`, `;`, `!`, `~`, `&&`, `||`, `?`, `:`, `\n` or `print`/`printf`/`return`/`in` -- never blanking division `4 / 2`), and asks on `@[A-Za-z_]\w*\s*\(` (indirect calls), `system(...)`, `close(...)`, `| getline`, `|&`, or unparenthesized `print ... |` or `>` (V5-R5, V5-R5b).
+   - `Test-AwkSedSafety` collects awk `-e` / `--source` program texts (or first positional; `-f` and `-E` files ask), blanks `"..."` strings and **regex-position-only** `/.../` literals (at start or after `(`, `,`, `{`, `}`, `;`, `!`, `~`, `&&`, `||`, `?`, `:`, `\n` or `print`/`printf`/`return`/`in` -- never blanking division `4 / 2`), and asks on `@[A-Za-z_]\w*\s*\(` (indirect calls), `system(...)`, `close(...)`, `| getline`, `|&`, or unparenthesized `print ... |` or `>` (V5-R5, V5-R5b).
    - Scans all sed options before `--` (catching `-f`, `sed -n -i`, `-i.bak`, `-ni`) and runs a delimiter-aware command-position scanner rejecting `e`, `w`, `W` commands and `s///e` or `s///w` flags without false-matching `'e'`/`'w'` inside `s/error/warn/g` (V4-R6, V4-R6b).
 
 5. **Exact pwsh Flag Table + -NoExit/--noexit & python -i Overrides (F9, V4-B1, P3):**
    - pwsh / powershell keeps stdin gating **ON** whenever any pre-payload flag matches:
 
 ```text
-(?i)^(?:--?[-/\\u2013-\\u2015])?noe(?:x(?:i(?:t)?)?)?$
+(?i)^(?:--|[-/\u2013-\u2015])noe(?:x(?:i(?:t)?)?)?$
 [Matches --noexit, --noe, -noexit, -noe, -noex, -noexi, /noexit, /noe, and Unicode-dash variants]
 ```
 
@@ -435,14 +435,13 @@ Plus `$env:<NAME> =` only when `<NAME>` does NOT match `denied_env_vars_regex`. 
 
 ```text
 Non-FileSystem drive prefix:   ^(?:env|function|alias|variable|hklm|hkcu|hkcr|hku|hkcc|cert|wsman):
-Provider-qualified :: prefix:  [A-Za-z][\w.]*::\\[A-Za-z]\w*?::
+Provider-qualified :: prefix:  [A-Za-z][\w.]*(?:\\[A-Za-z]\w*)?::
 [Note: "$env:TEMP\f.txt" starts with '$' variable expansion and is a FileSystem path, NOT env:]
 ```
 
-```text
-Any match returns ask (MatchedPattern = 'provider-write', Tier = 'modifying'), EXCEPT literal env:<NAME> (no $ interpolation) not matching
-denied_env_vars_regex (V5-R1, V5-R1b -- preserving FileSystem $reportPath / $dst / "$env:TEMP\f.txt" and DOS sc query w3svc).
-```
+
+   - Any match returns ask (`MatchedPattern = 'provider-write'`, `Tier = 'modifying'`), EXCEPT literal `env:<NAME>` (no `$`  interpolation) not matching `denied_env_vars_regex` (V5-R1, V5-R1b -- preserving FileSystem `$reportPath` / `$dst` / `"$env:TEMP\f.txt"` and DOS `sc query w3svc`).
+
 
    - Add `^Invoke-Expression\b`, `^iex\b`, and `Set-Alias`/`New-Alias` (`sal`/`nal`) to PowerShell.modifying.
 
@@ -458,7 +457,7 @@ denied_env_vars_regex (V5-R1, V5-R1b -- preserving FileSystem $reportPath / $dst
 - **2.5c and 2.5e Standalone-Token Brace Rule (V3-M1, F7):** Blank quoted spans first and match standalone `'{'` via:
 
 ```text
-(?<=^|[\s;}]) \{(?=\s|$)
+(?<=^|[\s;)]) \{(?=\s|$)
 [Lookbehind allows start-of-string, whitespace, semicolon ';', or closing paren ')' for inspect_logs() {]
 ```
 
@@ -481,9 +480,9 @@ Never matches `${VAR:-a b}` or `{1..10}` (V3-R10). Header-only trailing `'{'` (`
 
    - **Module-data longest-prefix rule (F11):** `DATA_ATTR_ALLOWLIST` includes `sys.stdin` (read-only), `sys.platform`, `sys.version`, `sys.version_info`, `os.sep`, `sys.stdout`, etc. Once a module-rooted chain matches a `DATA_ATTR_ALLOWLIST` prefix, any further `.attr` or `.method(...)` on it (`sys.platform.startswith('win')`, `sys.version.split()[0]`, `sys.version_info.major`, `os.sep.join(parts)`, `json.load(sys.stdin)` -- V3-R13) is judged as an instance attribute/method.
    - **Instance/arbitrary-receiver Attribute(ctx=Load) values (V2-B4a):** Allowed ONLY if `attr` is in `SAFE_DATA_ATTR_NAMES` or `PURE_BOUND_STR_METHODS`, blocking `map(Path('x').write_text, ...)` and `sorted([True], key=Path('x').unlink)` (V2-R10, V2-R11).
-   - **Dunder Escape Guard (V2-B4b):** Any attribute starting with DOUBLE underscore (`__`) outside `{'__name__', '__file__', '__version__', '__doc__'}` is rejected (blocks class, bases, subclasses, globals, code, dict, mro).
+   - **Dunder Escape Guard (V2-B4b):** Any attribute starting with DOUBLE underscore (`__`) outside `{'__name__', '__file__', '__version__', '__doc__'}` is rejected (blocks `__class__`, `__bases__`, `__subclasses__`, `__globals__`, `__code__`, `__dict__`, `__mro__`).
 
-2. **Zero M Wildcards (B6):** Exact 1-level members; unit-tested to contain zero `types.ModuleType` objects.
+2. **Zero `M.*` Wildcards (B6):** Exact 1-level members; unit-tested to contain zero `types.ModuleType` objects.
 3. **type() Restriction, .copy(), and Flow-Insensitive Taint (B7, V2-B4b):** `type(x)` allowed solely inside `type(e).__name__` (V2-R12); 0-arg `.copy()`; 2-to-3 arg `.replace()`; verbatim `SAFE_INSTANCE_METHODS` in Spec Section 3.5.
 
 ## 8. Coding-Agent Brief: TDD Test-Case Requirements and Edge-Case Guide
@@ -570,7 +569,7 @@ Smart quotes & Unicode dashes (construct with [char]0x2019 = RSQUO and [char]0x2
   "pwsh $([char]0x2014)ep Bypass"                                                         --> normalized to -ep
 
 Escape & background-& divergences (all MUST ask):
-  git log --grep=a`b; Remove-Item C:\temp\x -Recurse       [V3-R15: ASCII backtick 0x60 before ']
+  git log --grep=a`'b; Remove-Item C:\temp\x -Recurse       [V3-R15: ASCII backtick 0x60 before ']
   git log --grep=a\'b; rm -rf /etc/nginx                   [V3-R16: ASCII backslash 0x5C before ']
   git status & rm -rf /etc/nginx                           [V3-R17: lone & separator]
 
@@ -864,7 +863,7 @@ MUST allow:
 3. **CWD shadowing, Get-PythonInvocation flag boundary, cd taint, target trust, and caps (F8, V3-M2):**
    - Shadow files `enum.py`, `re.cp313-win_amd64.pyd`, or `json\__init__.py` in `_cwd` without `-I`/`-P` --> ask; trailing `-I` after `'-'` (`"python - -I"`, where `-I` is `sys.argv`, V3-R11) --> shadow scan still runs --> ask; `"python -BI -"` --> allow; namespace dir `json\` without `__init__.*` --> allow.
    - Any `cd` / `Set-Location` / `Push-Location` in the call (including across nested `pwsh -Command -` bodies, V3-R14) without `-I`/`-P` --> ask (`Tier = 'unclassified'`); with `"python -I -"` --> allow.
-   - Target paths `\\evil\share\python.exe`, `\\?\C:\py\python.exe`, `%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe`, unlisted `C:\Users\Public\python.exe` --> ask; absolute user-owned path matching `^...$` in `trusted_interpreters` (never broad `^.*\.venv\...`) --> allow.
+   - Target paths `\\evil\share\python.exe`, `\\?\C:\py\python.exe`, `%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe`, unlisted `C:\Users\Public\python.exe` --> ask; absolute user-owned path matching `^...$` in `trusted_interpreters` (never broad `^.*\\\.venv\\...`) --> allow.
    - Operational bounds (5th check > `max_checks_per_command`, > 32768 bytes, timeout, SyntaxError) --> ask (`Tier = 'unclassified'`).
 
 #### Subsystem E -- CLI_Tools, Global-Scoped git -c & --exec-path Rules, and Legacy Fixtures (V2-M1, V3-B5, V4-M2, P7)
