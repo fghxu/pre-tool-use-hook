@@ -619,6 +619,63 @@ function Test-ConfigSchema {
     }
     $Config | Add-Member -MemberType NoteProperty -Name '_dotnetStaticMethodDenylistRegex' -Value $staticDenyRegexes -Force
 
+    # safe_expressions: member_name_allowlist (Slice 1c). Instance members reachable
+    # via ForEach-Object -MemberName. Built-in default when the key is absent; an
+    # explicit list REPLACES the default.
+    $builtinMemberNames = @('Name','FullName','BaseName','Extention','DirectoryName','Directory','Parent','Root','Exists')
+    $memberNameList = $builtinMemberNames
+    if ($hasSafeExprs -and $Config.safe_expressions -and
+        (Get-Member -InputObject $Config.safe_expressions -Name 'member_name_allowlist' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+        $null -ne $Config.safe_expressions.member_name_allowlist) {
+        $memberNameList = @($Config.safe_expressions.member_name_allowlist)
+    }
+    $memberNameSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($mn in $memberNameList) { [void]$memberNameSet.Add("$mn") }
+    $Config | Add-Member -MemberType NoteProperty -Name '_memberNameAllowlist' -Value $memberNameSet -Force
+
+    # safe_expressions: denied_env_vars_regex (Slice 1c). Built-in D5-class anchored
+    # patterns UNIONED with user entries. Every user entry must be fully anchored
+    # (^...$); an unanchored entry throws at load time (fail-fast).
+    $builtinDeniedEnvPatterns = @(
+        '^PATH$','^PATHEXT$','^PSMODULEPATH$','^PYTHONPATH$','^PYTHONSTARTUP$',
+        '^PYTHONHOME$','^PYTHONUSERBASE$','^PYTHONWARNINGS$','^LD_PRELOAD$',
+        '^LD_LIBRARY_PATH$','^NODE_OPTIONS$','^NODE_PATH$','^GIT_PAGER$',
+        '^GIT_SSH$','^GIT_SSH_COMMAND$','^GIT_EXEC_PATH$','^GIT_CONFIG_COUNT$',
+        '^GIT_CONFIG_(?:KEY|VALUE)_\d+$','^GIT_CONFIG_PARAMETERS$','^GIT_DIR$',
+        '^GIT_WORK_TREE$','^GIT_INDEX_FILE$','^GIT_OBJECT_DIRECTORY$',
+        '^GIT_ALTERNATE_OBJECT_DIRECTORIES$','^HOME$','^USERPROFILE$','^APPDATA$',
+        '^LOCALAPPDATA$','^XDG_CONFIG_HOME$','^KUBECONFIG$','^AWS_CONFIG_FILE$',
+        '^AWS_SHARED_CREDENTIALS_FILE$','^DOCKER_CONFIG$','^TF_CLI_CONFIG_FILE$',
+        '^NPM_CONFIG_.*$','^CURL_HOME$','^WGETRC$'
+    )
+    $userDeniedEnvPatterns = @()
+    if ($hasSafeExprs -and $Config.safe_expressions -and
+        (Get-Member -InputObject $Config.safe_expressions -Name 'denied_env_vars_regex' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+        $Config.safe_expressions.denied_env_vars_regex) {
+        if ($Config.safe_expressions.denied_env_vars_regex -isnot [array]) {
+            throw "Configuration validation failed: 'safe_expressions.denied_env_vars_regex' must be an array"
+        }
+        foreach ($entry in @($Config.safe_expressions.denied_env_vars_regex)) {
+            $entryText = "$entry"
+            if ($entryText -notmatch '^\^.*\$$') {
+                throw "Configuration validation failed: safe_expressions.denied_env_vars_regex entry '$entryText' must be anchored with ^ and $"
+            }
+            try { $null = [regex]::new($entryText) } catch {
+                throw "Invalid regex in safe_expressions.denied_env_vars_regex: $entryText"
+            }
+            $userDeniedEnvPatterns += $entryText
+        }
+    }
+    $allDeniedEnvPatterns = @($builtinDeniedEnvPatterns + $userDeniedEnvPatterns)
+    $deniedEnvCombined = '^(?:' + (($allDeniedEnvPatterns | ForEach-Object { "(?:$_)" }) -join '|') + ')$'
+    try {
+        $deniedEnvRegex = [regex]::new($deniedEnvCombined, [System.Text.RegularExpressions.RegexOptions]::Compiled -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    } catch {
+        throw "Invalid regex in safe_expressions.denied_env_vars_regex: $_"
+    }
+    $Config | Add-Member -MemberType NoteProperty -Name '_deniedEnvVarRegex' -Value $deniedEnvRegex -Force
+    $script:DeniedEnvVarRegex = $deniedEnvRegex
+
     # Validate regex patterns in trusted_pattern compile successfully
     foreach ($pattern in $Config.trusted_pattern) {
         try {

@@ -196,6 +196,260 @@ function Get-SinkHeadInfo {
     return @{ Head = $hl; Tokens = $norm }
 }
 
+function ConvertTo-AwkBlankedProgram {
+    <#
+    .SYNOPSIS
+        v6 Slice 1c (spec P5): blank string literals, comments, and REGEX-POSITION
+        /.../ literals in an awk program so the reject-pattern scan cannot be
+        fooled by payloads hidden inside strings/comments, while division
+        (4 / 2) and regex-position slashes are told apart.
+    .OUTPUTS
+        The blanked program (same length; blanks are spaces).
+    #>
+    param([string]$Program)
+    $sb = New-Object System.Text.StringBuilder
+    $n = $Program.Length
+    $lastSig = ''
+    $lastWord = ''
+    $i = 0
+    while ($i -lt $n) {
+        $c = $Program[$i]
+        if ($c -eq '"' -or $c -eq "'") {
+            $q = $c
+            [void]$sb.Append(' '); $i++
+            while ($i -lt $n -and $Program[$i] -ne $q) {
+                if ($Program[$i] -eq '\' -and ($i + 1) -lt $n) { [void]$sb.Append(' '); $i++ }
+                [void]$sb.Append(' '); $i++
+            }
+            if ($i -lt $n) { [void]$sb.Append(' '); $i++ }
+            $lastSig = '"'; $lastWord = ''
+            continue
+        }
+        if ($c -eq '#') {
+            while ($i -lt $n -and $Program[$i] -ne "`n") { [void]$sb.Append(' '); $i++ }
+            continue
+        }
+        if ($c -eq '/') {
+            $regexPos = ($lastSig -eq '' -or $lastSig -in @('(', ',', '{', '}', ';', '!', '~', '?', ':', '[', '&', '|', "`n"))
+            if (-not $regexPos -and $lastWord -in @('print', 'printf', 'return', 'in')) { $regexPos = $true }
+            if ($regexPos) {
+                $j = $i + 1; $ok = $false
+                while ($j -lt $n) {
+                    $cj = $Program[$j]
+                    if ($cj -eq '\') { $j += 2; continue }
+                    if ($cj -eq "`n") { break }
+                    if ($cj -eq '/') { $ok = $true; break }
+                    $j++
+                }
+                if ($ok) {
+                    for ($k = $i; $k -le $j; $k++) { [void]$sb.Append(' ') }
+                    $i = $j + 1; $lastSig = '/'; $lastWord = ''
+                    continue
+                }
+            }
+            [void]$sb.Append($c); $i++; $lastSig = '/'; $lastWord = ''
+            continue
+        }
+        if ($c -match '[A-Za-z_]') {
+            $wb = New-Object System.Text.StringBuilder
+            while ($i -lt $n -and $Program[$i] -match '[A-Za-z0-9_]') {
+                [void]$wb.Append($Program[$i]); [void]$sb.Append($Program[$i]); $i++
+            }
+            $lastWord = $wb.ToString(); $lastSig = 'w'
+            continue
+        }
+        [void]$sb.Append($c)
+        if ($c -match '\S') { $lastSig = "$c"; $lastWord = '' }
+        $i++
+    }
+    return $sb.ToString()
+}
+
+function Test-AwkPrintRedirect {
+    <#
+    .SYNOPSIS
+        True when a blanked awk program contains an UNPARENTHESIZED print/printf
+        followed (at paren depth 0, before ';' or newline) by a single '|' (pipe
+        to command) or '>' (file redirect). 'print (expr)' and 'a || b' are safe.
+    #>
+    param([string]$Text)
+    $mm = [regex]::Matches($Text, '\bprint(?:f)?\b')
+    foreach ($m in $mm) {
+        $depth = 0
+        $j = $m.Index + $m.Length
+        $n = $Text.Length
+        while ($j -lt $n) {
+            $c = $Text[$j]
+            if ($c -eq '(') { $depth++ }
+            elseif ($c -eq ')') { if ($depth -eq 0) { break }; $depth-- }
+            elseif ($depth -eq 0) {
+                if ($c -eq ';' -or $c -eq "`n") { break }
+                if ($c -eq '|') {
+                    if (($j + 1) -lt $n -and $Text[$j + 1] -eq '|') { $j += 2; continue }
+                    return $true
+                }
+                if ($c -eq '>') { return $true }
+            }
+            $j++
+        }
+    }
+    return $false
+}
+
+function Test-SedProgramSafety {
+    <#
+    .SYNOPSIS
+        v6 Slice 1c (spec P5): delimiter-aware sed program scanner. Rejects
+        command-position e/w/W (execute / write) and s/// commands carrying the
+        e or w flag. Returns $null when safe, else a reason string.
+    #>
+    param([string]$Program)
+    $n = $Program.Length
+    $i = 0
+    $cmdPos = $true
+    while ($i -lt $n) {
+        $c = $Program[$i]
+        if ($c -match '\s') { $i++; continue }
+        if ($c -eq ';' -or $c -eq "`n" -or $c -eq '{' -or $c -eq '}') { $cmdPos = $true; $i++; continue }
+        if ($cmdPos) {
+            if ($c -eq '#') {
+                while ($i -lt $n -and $Program[$i] -ne "`n") { $i++ }
+                continue
+            }
+            if ($c -match '[0-9$,+~%]' -or $c -eq '$') { $i++; continue }
+            if ($c -eq '/') {
+                $j = $i + 1
+                while ($j -lt $n -and $Program[$j] -ne '/') { if ($Program[$j] -eq '\') { $j++ }; $j++ }
+                $i = $j + 1
+                continue
+            }
+            if ($c -eq 'e' -or $c -eq 'w' -or $c -eq 'W') {
+                return "sed command '$c' executes or writes (fail-closed)"
+            }
+            if ($c -eq 's') {
+                $i++
+                if ($i -ge $n) { break }
+                $del = $Program[$i]
+                $j = $i + 1
+                while ($j -lt $n -and $Program[$j] -ne $del) { if ($Program[$j] -eq '\') { $j++ }; $j++ }
+                if ($j -ge $n) { break }
+                $j++
+                while ($j -lt $n -and $Program[$j] -ne $del) { if ($Program[$j] -eq '\') { $j++ }; $j++ }
+                if ($j -ge $n) { break }
+                $j++
+                $flags = ''
+                while ($j -lt $n -and $Program[$j] -match '[0-9a-zA-Z]') { $flags += $Program[$j]; $j++ }
+                if ($flags -match '[ew]') { return 'sed s command with e or w flag (fail-closed)' }
+                $i = $j
+                $cmdPos = $false
+                continue
+            }
+            $cmdPos = $false
+            $i++
+            continue
+        }
+        $i++
+    }
+    return $null
+}
+
+function Test-AwkSedSafety {
+    <#
+    .SYNOPSIS
+        v6 Slice 1c (spec P5): awk/sed program gate. Inspects the program text
+        (flags first, then the program) for execution/write constructs.
+    .OUTPUTS
+        $null when safe (fall through to normal tiers), else
+        @{ Tier; MatchedPattern; Reason } for the fail-closed ask.
+    #>
+    param([string[]]$Tokens, [int]$StartIdx, [string]$Head)
+    $toks = @($Tokens | Select-Object -Skip $StartIdx)
+
+    if ($Head -in @('awk', 'gawk', 'mawk', 'nawk')) {
+        $programs = @(); $seenDD = $false; $firstPos = $null
+        for ($i = 0; $i -lt $toks.Count; $i++) {
+            $t = "$($toks[$i])"
+            if ($seenDD) { if ($null -eq $firstPos) { $firstPos = $t }; continue }
+            if ($t -eq '--') { $seenDD = $true; continue }
+            if ($t.StartsWith('-') -and $t.Length -gt 1) {
+                if ($t -cmatch '^-[fElioD]' -or $t -match '^--(file|exec|load|include|pretty-print|dump-variables)(=|$)') {
+                    return @{ Tier = 'unclassified'; MatchedPattern = 'awk-program-file'; Reason = "awk program loaded from external source: $t (fail-closed)" }
+                }
+                if ($t -cmatch '^-e' -or $t -match '^--source(=|$)') {
+                    if ($t -match '^--source=(.+)$') { $programs += $Matches[1] }
+                    elseif ($t.Length -gt 2) { $programs += $t.Substring(2) }
+                    elseif (($i + 1) -lt $toks.Count) { $i++; $programs += "$($toks[$i])" }
+                    continue
+                }
+                if ($t -eq '-v' -or $t -eq '-F') { if (($i + 1) -lt $toks.Count) { $i++ }; continue }
+                if ($t -cmatch '^-[vF]') { continue }
+                continue
+            }
+            if ($null -eq $firstPos) { $firstPos = $t }
+        }
+        $prog = $null
+        if ($programs.Count -gt 0) { $prog = ($programs -join ' ') }
+        elseif ($null -ne $firstPos) { $prog = $firstPos }
+        if ($null -eq $prog) { return $null }
+        $blanked = ConvertTo-AwkBlankedProgram -Program $prog
+        if ($blanked -match '@[A-Za-z_][A-Za-z0-9_]*\s*\(' -or $blanked -match '@(include|load)\b') {
+            return @{ Tier = 'modifying'; MatchedPattern = 'awk-exec-or-write'; Reason = 'awk dynamic function invocation (fail-closed)' }
+        }
+        if ($blanked -match '\bsystem\s*\(') {
+            return @{ Tier = 'modifying'; MatchedPattern = 'awk-exec-or-write'; Reason = 'awk system() invocation (fail-closed)' }
+        }
+        if ($blanked -match '\bclose\s*\(') {
+            return @{ Tier = 'modifying'; MatchedPattern = 'awk-exec-or-write'; Reason = 'awk close() invocation (fail-closed)' }
+        }
+        if ($blanked -match '\|\&' -or $blanked -match '\|\s*getline\b') {
+            return @{ Tier = 'modifying'; MatchedPattern = 'awk-exec-or-write'; Reason = 'awk getline from pipe (fail-closed)' }
+        }
+        if (Test-AwkPrintRedirect -Text $blanked) {
+            return @{ Tier = 'modifying'; MatchedPattern = 'awk-exec-or-write'; Reason = 'awk print redirection (fail-closed)' }
+        }
+        return $null
+    }
+
+    # -- sed --
+    $programs = @(); $seenDD = $false; $firstPos = $null
+    for ($i = 0; $i -lt $toks.Count; $i++) {
+        $t = "$($toks[$i])"
+        if ($seenDD) { if ($null -eq $firstPos) { $firstPos = $t }; continue }
+        if ($t -eq '--') { $seenDD = $true; continue }
+        if ($t.StartsWith('--')) {
+            if ($t -match '^--in-place(=|$)') {
+                return @{ Tier = 'modifying'; MatchedPattern = 'sed -i'; Reason = 'sed in-place edit (fail-closed)' }
+            }
+            if ($t -match '^--(file|script)(=|$)') {
+                return @{ Tier = 'unclassified'; MatchedPattern = 'sed-program-file'; Reason = 'sed script loaded from file (fail-closed)' }
+            }
+            continue
+        }
+        if ($t.StartsWith('-') -and $t.Length -gt 1) {
+            $body = $t.Substring(1)
+            if ($body -cmatch '^[a-zA-Z][a-zA-Z.]*$' -and $body.Contains('i')) {
+                return @{ Tier = 'modifying'; MatchedPattern = 'sed -i'; Reason = 'sed in-place edit (fail-closed)' }
+            }
+            if ($body -cmatch '^f') {
+                return @{ Tier = 'unclassified'; MatchedPattern = 'sed-program-file'; Reason = 'sed script loaded from file (fail-closed)' }
+            }
+            if ($body -cmatch '^e' -and $body.Length -gt 1) { $programs += $body.Substring(1); continue }
+            if ($t -eq '-e') { if (($i + 1) -lt $toks.Count) { $i++; $programs += "$($toks[$i])" }; continue }
+            continue
+        }
+        if ($null -eq $firstPos) { $firstPos = $t }
+    }
+    $prog = $null
+    if ($programs.Count -gt 0) { $prog = ($programs -join ' ') }
+    elseif ($null -ne $firstPos) { $prog = $firstPos }
+    if ($null -eq $prog) { return $null }
+    $bad = Test-SedProgramSafety -Program $prog
+    if ($bad) {
+        return @{ Tier = 'modifying'; MatchedPattern = 'sed-exec-or-write'; Reason = $bad }
+    }
+    return $null
+}
+
 function Expand-CommandWrapper {
     <#
     .SYNOPSIS
@@ -732,10 +986,10 @@ function Resolve-ShellBody {
         # conditional chunk re-enters step 2.5c.
         $r = Resolve-Command -Command $segText -Domain $seg.Domain -Config $Config -Ctx $Ctx
         if ($r.Decision -eq 'ask') {
-            return New-ResolutionResult -Decision "ask" -Reason "$($r.Reason) (inside $Label)" -MatchedPattern $r.MatchedPattern -Risk $r.Risk
+            return New-ResolutionResult -Decision "ask" -Reason "$($r.Reason) (inside $Label)" -MatchedPattern $r.MatchedPattern -Risk $r.Risk -Tier $r.Tier
         }
     }
-    return New-ResolutionResult -Decision "allow" -Reason "$Label (shell fragment with safe body)" -MatchedPattern $Label -Risk "none"
+    return New-ResolutionResult -Decision "allow" -Reason "$Label (shell fragment with safe body)" -MatchedPattern $Label -Risk "none" -Tier "read_only" -Source 'structural'
 }
 
 function Resolve-Command {
@@ -885,6 +1139,27 @@ function Resolve-Command {
             $Ctx.IsPipelineSink = $false
             $redetectedDomain = Get-CommandDomain -Command $innerCmd
             return Resolve-Command -Command $innerCmd -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
+        }
+    }
+
+    # -------------------------------------------------
+    # Step 0c-wrap (v6 F6): general local wrapper unwrap. Peel sudo/env/nohup/
+    # nice/timeout/xargs/... layers via Expand-CommandWrapper. A wrapper-level
+    # fail-closed Ask (denied env var, xargs stdin taint) propagates directly;
+    # otherwise the peeled inner command re-resolves with the updated context.
+    # Skipped for bare-word commands (2.5h marker territory) and when nothing
+    # peeled, so plain commands keep their existing path unchanged.
+    # -------------------------------------------------
+    if ($Command -match '\s' -and $domainLower -in @('linux', 'dos_cmd')) {
+        $wrapRes = Expand-CommandWrapper -Command $Command -Ctx $Ctx -Config $Config
+        if ($wrapRes.Ask) {
+            return New-ResolutionResult -Decision $wrapRes.Ask.Decision -Reason $wrapRes.Ask.Reason `
+                -MatchedPattern $wrapRes.Ask.MatchedPattern -Risk $wrapRes.Ask.Risk -Tier $wrapRes.Ask.Tier
+        }
+        $peeled = "$($wrapRes.CommandText)".Trim()
+        if ($peeled -and $peeled -ne $Command.Trim()) {
+            $redetectedDomain = Get-CommandDomain -Command $peeled
+            return Resolve-Command -Command $peeled -Domain $redetectedDomain -Config $Config -IsRemote $wrapRes.Ctx.IsRemote -Ctx $wrapRes.Ctx
         }
     }
 
@@ -1266,6 +1541,20 @@ function Resolve-Command {
             }
         }
     }
+    # v6 (Slice 1c): CLI_Tools cross-domain fallback. Cross-platform CLI heads
+    # (git, curl, python...) can misdetect as linux/dos/powershell depending on
+    # the fixture's domain tables; when the detected domain AND the PowerShell
+    # alias fallback both miss, try the CLI_Tools lookup too.
+    $cliLookup = $null
+    foreach ($ck in $Config.commands.PSObject.Properties.Name) {
+        if ($ck.ToLowerInvariant() -eq 'cli_tools') {
+            $cliDom = $Config.commands.$ck
+            if (Get-Member -InputObject $cliDom -Name '_parameterCommandLookup' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                $cliLookup = $cliDom._parameterCommandLookup
+            }
+            break
+        }
+    }
 
     $firstToken = ($Command.Trim() -split '\s+')[0]
     if ($firstToken) {
@@ -1276,12 +1565,18 @@ function Resolve-Command {
         $ftLower =$firstToken.ToLowerInvariant() -replace '\.(exe|com)$', ''
         $entry = $null
         $asPowerShell = $false
+        $entryDomainKey = $domainKey
         if ($paramLookup -and $paramLookup.ContainsKey($ftLower)) {
             $entry = $paramLookup[$ftLower]
         }
         elseif ($psLookup -and $psLookup.ContainsKey($ftLower)) {
             $entry = $psLookup[$ftLower]
             $asPowerShell = $true
+            $entryDomainKey = 'PowerShell'
+        }
+        elseif ($cliLookup -and $cliLookup.ContainsKey($ftLower)) {
+            $entry = $cliLookup[$ftLower]
+            $entryDomainKey = 'CLI_Tools'
         }
 
         if ($entry) {
@@ -1294,9 +1589,210 @@ function Resolve-Command {
             # A $null map means the AST parse failed -> skip (fall through).
             # An empty map (no flags) is valid -> evaluate -> default.
             if ($null -ne $paramMap) {
-                $owningDomain = if ($asPowerShell) { 'PowerShell' } else { $domainKey }
+                $owningDomain = $entryDomainKey
                 $pResult = Evaluate-ParameterRules -Entry $entry -ParamMap $paramMap -Config $Config -Command $Command -DisplayName $firstToken -Domain $owningDomain
                 if ($pResult) { return $pResult }
+            }
+        }
+    }
+
+    # -------------------------------------------------
+    # Step 1a-f4 (v6 1c, design 6.1.1): ForEach-Object -MemberName gate.
+    # The bareword member form (ForEach-Object Delete) and -MemberName Stop
+    # invoke an arbitrary instance member and bypass the dotnet method
+    # allowlist unless checked here. Runs BEFORE Step 1a so the fixture's
+    # 'ForEach-Object*' read_only pattern cannot blanket-allow `.Delete`.
+    # Allowlisted members (member_name_allowlist UNION dotnet_method_allowlist)
+    # allow as read_only; every other member form asks with a KNOWN
+    # MatchedPattern so the 4f arbitration gate stays locked out.
+    # -------------------------------------------------
+    if ($domainLower -eq 'powershell' -and -not [string]::IsNullOrWhiteSpace($Command)) {
+        $f4Head = ($Command.Trim() -split '\s+')[0].ToLowerInvariant()
+        if ($script:PsAliasCanonical -and $script:PsAliasCanonical.ContainsKey($f4Head)) {
+            $f4Head = $script:PsAliasCanonical[$f4Head].ToLowerInvariant()
+        }
+        if ($f4Head -eq 'foreach-object') {
+            $f4AstType = 'System.Management.Automation.Language.Parser' -as [type]
+            if ($f4AstType) {
+                $f4Tok = $null; $f4Err = $null
+                try { $f4Root = $f4AstType::ParseInput($Command, [ref]$f4Tok, [ref]$f4Err) } catch { $f4Root = $null }
+                if ($f4Root -and (-not $f4Err -or $f4Err.Count -eq 0)) {
+                    $f4 = Find-ForEachMemberNameViolation -Ast $f4Root -Config $Config
+                    if ($f4) {
+                        if ($f4.Dynamic) {
+                            return New-ResolutionResult -Decision 'ask' `
+                                -Reason 'ForEach-Object -MemberName value is not a constant string' `
+                                -MatchedPattern 'foreach-member' -Risk 'unknown' -Tier 'unclassified'
+                        }
+                        if (Test-ForEachMemberAllowlisted -Member $f4.Member -Config $Config) {
+                            return New-ResolutionResult -Decision 'allow' `
+                                -Reason ('ForEach-Object -MemberName .{0}() allowlisted' -f $f4.Member) `
+                                -MatchedPattern 'foreach-member' -Risk 'none' -Tier 'read_only'
+                        }
+                        return New-ResolutionResult -Decision 'ask' `
+                            -Reason ('instance member via ForEach-Object -MemberName not on allowlist: .{0}()' -f $f4.Member) `
+                            -MatchedPattern 'foreach-member' -Risk 'unknown' -Tier 'unclassified'
+                    }
+                }
+            }
+        }
+    }
+
+    # -------------------------------------------------
+    # Step 1a-gates (v6 Slice 1c, spec P1/P5): fail-closed asks that must run
+    # BEFORE the explicit read_only / strictness_gated tiers, because those
+    # tiers blanket-allow the heads involved (bash/sh, pwsh, awk/sed,
+    # Set-Content). Every ask here carries a non-null MatchedPattern so the
+    # 4f arbitration gate stays locked out (reason never mentions arbitration).
+    # -------------------------------------------------
+
+    # (a) POSIX shell script-operand rule: bash/sh/zsh/... with a positional
+    # script-file operand (no -c anywhere) executes an uninspected file.
+    if ($domainLower -eq 'linux') {
+        $shInfo = Get-SinkHeadInfo -Command $Command
+        if ($shInfo.Head -in @('bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh')) {
+            $shToks = @($shInfo.Tokens | Select-Object -Skip 1)
+            $shSeenDD = $false; $shRuleOff = $false; $shOperand = $null
+            for ($i = 0; $i -lt $shToks.Count; $i++) {
+                $t = "$($shToks[$i])"
+                if ($shSeenDD) {
+                    if ($t -ne '-' -and $null -eq $shOperand) { $shOperand = $t }
+                    continue
+                }
+                if ($t -eq '--') { $shSeenDD = $true; continue }
+                if ($t.StartsWith('-') -and $t.Length -gt 1) {
+                    if ($t -cmatch '^-[a-zA-Z]*c[a-zA-Z]*$') { $shRuleOff = $true; break }
+                    continue
+                }
+                if ($t -eq '-') { continue }
+                if ($null -eq $shOperand) { $shOperand = $t }
+            }
+            if (-not $shRuleOff -and $shOperand) {
+                return New-ResolutionResult -Decision 'ask' `
+                    -Reason "shell script file execution not inspected: $shOperand (fail-closed)" `
+                    -MatchedPattern 'shell-script-operand' -Risk 'unknown' -Tier 'unclassified'
+            }
+        }
+    }
+
+    # (b) pwsh/powershell invocation rules: positional script operand (only
+    # when -File was NOT given; trailing args after -File are script args),
+    # bare-variable -Command argument, and -EncodedCommand. Skipped entirely
+    # when -ScriptBlock or '{' is present (script-block bodies are classified
+    # by the AST path, not here).
+    $pwInfo = Get-SinkHeadInfo -Command $Command
+    if ($pwInfo.Head -in @('pwsh', 'powershell') -and
+        $Command -notmatch '(?i)-scriptblock' -and $Command -notmatch '\{') {
+        $pwToks = @($pwInfo.Tokens | Select-Object -Skip 1)
+        $pwValueFlags = @('-executionpolicy', '-ep', '-ex', '-workingdirectory', '-wd',
+            '-configurationname', '-config', '-outputformat', '-of', '-inputformat', '-if',
+            '-custompipename', '-settingsfile', '-windowstyle', '-w')
+        $pwCodeFlags = @('-command', '-c', '-commandwithargs', '-cwa')
+        $pwExitFlags = @('-encodedcommand', '-e', '-ec', '-enc', '-version', '-v', '-help', '-h', '-?')
+        $pwSeenDD = $false; $pwFileArg = $false; $pwPositional = $null; $pwCodeArg = $null; $pwEncoded = $null
+        for ($i = 0; $i -lt $pwToks.Count; $i++) {
+            $t = "$($pwToks[$i])"
+            $tl = $t.ToLowerInvariant()
+            if ($pwSeenDD) {
+                if (-not $pwFileArg -and $null -eq $pwPositional -and -not $t.StartsWith('-')) { $pwPositional = $t }
+                continue
+            }
+            if ($t -eq '--') { $pwSeenDD = $true; continue }
+            if ($t.StartsWith('-') -and $t.Length -gt 1) {
+                if ($tl -match '^(?:--|[-/])noe(?:x(?:i(?:t)?)?)?$') { continue }
+                if ($tl -in @('-file', '-f')) {
+                    $pwFileArg = $true
+                    if (($i + 1) -lt $pwToks.Count) { $i++ }
+                    continue
+                }
+                if ($pwValueFlags -contains $tl) { if (($i + 1) -lt $pwToks.Count) { $i++ }; continue }
+                if ($pwCodeFlags -contains $tl) {
+                    if ((-not $pwFileArg) -and $null -eq $pwCodeArg -and ($i + 1) -lt $pwToks.Count) {
+                        $i++; $pwCodeArg = "$($pwToks[$i])"
+                    } elseif (($i + 1) -lt $pwToks.Count) { $i++ }
+                    continue
+                }
+                if ($pwExitFlags -contains $tl) {
+                    if ($tl -in @('-encodedcommand', '-e', '-ec', '-enc') -and ($i + 1) -lt $pwToks.Count) {
+                        $i++
+                        if ($null -eq $pwEncoded) { $pwEncoded = "$($pwToks[$i])" }
+                    }
+                    continue
+                }
+                continue
+            }
+            if (-not $pwFileArg -and $null -eq $pwPositional) { $pwPositional = $t }
+        }
+        if ($pwEncoded) {
+            return New-ResolutionResult -Decision 'ask' `
+                -Reason 'PowerShell encoded command not inspected (fail-closed)' `
+                -MatchedPattern 'pwsh-encoded-command' -Risk 'unknown' -Tier 'unclassified'
+        }
+        if ($pwPositional -and -not $pwFileArg) {
+            if (-not (Test-TrustedProgram -Token $pwPositional -Config $Config)) {
+                return New-ResolutionResult -Decision 'ask' `
+                    -Reason "PowerShell script file execution not inspected: $pwPositional (fail-closed)" `
+                    -MatchedPattern 'pwsh-script-operand' -Risk 'unknown' -Tier 'unclassified'
+            }
+        }
+        if ($pwCodeArg -and $pwCodeArg -match '^\$[A-Za-z_][A-Za-z0-9_]*$') {
+            return New-ResolutionResult -Decision 'ask' `
+                -Reason "PowerShell -Command argument is a dynamic value: $pwCodeArg (fail-closed)" `
+                -MatchedPattern 'pwsh-dynamic-command' -Risk 'unknown' -Tier 'unclassified'
+        }
+    }
+
+    # (c) Provider-path cmdlet write gate (P1): write cmdlets targeting the
+    # env:/function:/alias:/variable: providers or a provider-qualified '::'
+    # path. Runs BEFORE strictness_gated, which blanket-allows Set-Content in
+    # normal mode. Registry drives are deliberately excluded (live pin:
+    # New-Item HKLM:\SOFTWARE\MyApp stays allowed). A literal, non-denied
+    # env: target is skipped so normal resolution (strictness_gated) applies.
+    $pwWriterMap = @{
+        'set-content' = 'Set-Content'; 'sc' = 'Set-Content'; 'add-content' = 'Add-Content'; 'ac' = 'Add-Content'
+        'clear-content' = 'Clear-Content'; 'clc' = 'Clear-Content'; 'set-item' = 'Set-Item'; 'si' = 'Set-Item'
+        'new-item' = 'New-Item'; 'ni' = 'New-Item'; 'copy-item' = 'Copy-Item'; 'copy' = 'Copy-Item'
+        'cp' = 'Copy-Item'; 'cpi' = 'Copy-Item'; 'move-item' = 'Move-Item'; 'move' = 'Move-Item'
+        'mv' = 'Move-Item'; 'mi' = 'Move-Item'; 'rename-item' = 'Rename-Item'; 'ren' = 'Rename-Item'
+        'rni' = 'Rename-Item'; 'remove-item' = 'Remove-Item'; 'ri' = 'Remove-Item'; 'rm' = 'Remove-Item'
+        'del' = 'Remove-Item'; 'erase' = 'Remove-Item'; 'rd' = 'Remove-Item'; 'rmdir' = 'Remove-Item'
+        'out-file' = 'Out-File'; 'file' = 'Out-File'; 'tee-object' = 'Tee-Object'
+    }
+    $wInfo = Get-SinkHeadInfo -Command $Command
+    $wCmdlet = $null
+    if ($pwWriterMap.ContainsKey($wInfo.Head)) { $wCmdlet = $pwWriterMap[$wInfo.Head] }
+    elseif ($wInfo.Head -like 'export-*') { $wCmdlet = $wInfo.Head }
+    if ($wCmdlet) {
+        $wToks = @($wInfo.Tokens | Select-Object -Skip 1)
+        $wTargets = @()
+        for ($i = 0; $i -lt $wToks.Count; $i++) {
+            $t = "$($wToks[$i])"
+            if ($t -match '(?i)^-(?:Path|LiteralPath|FilePath|Destination|NewName)$') {
+                if (($i + 1) -lt $wToks.Count) { $i++; $wTargets += "$($wToks[$i])" }
+                continue
+            }
+            if ($t.StartsWith('-') -and $t.Length -gt 1) { continue }
+            $wTargets += $t
+        }
+        foreach ($tgt in $wTargets) {
+            if ($tgt -match '^(?:env|function|alias|variable):' -or $tgt -match '[A-Za-z][A-Za-z0-9_.]*(?:\\[A-Za-z][A-Za-z0-9_]*)?::') {
+                if ($tgt -match '^env:([A-Za-z_][A-Za-z0-9_]*)$' -and -not (Test-DeniedEnvVarName -Name $Matches[1])) { continue }
+                return New-ResolutionResult -Decision 'ask' `
+                    -Reason "provider write via cmdlet: $wCmdlet $tgt (fail-closed)" `
+                    -MatchedPattern 'provider-write' -Risk 'unknown' -Tier 'modifying'
+            }
+        }
+    }
+
+    # (d) awk/sed program gate (P5): inspect the program text for exec/write
+    # constructs and program-loading flags before the read_only blanket.
+    if ($domainLower -eq 'linux') {
+        $asInfo = Get-SinkHeadInfo -Command $Command
+        if ($asInfo.Head -in @('awk', 'gawk', 'mawk', 'nawk', 'sed')) {
+            $asBad = Test-AwkSedSafety -Tokens @($asInfo.Tokens) -StartIdx 1 -Head $asInfo.Head
+            if ($asBad) {
+                return New-ResolutionResult -Decision 'ask' `
+                    -Reason $asBad.Reason -MatchedPattern $asBad.MatchedPattern -Risk 'unknown' -Tier $asBad.Tier
             }
         }
     }
@@ -1634,8 +2130,23 @@ function Resolve-Command {
         }
 
         # 2.5e: Function definition header: func_name() { or function name {
+        # v6 F7: standalone-token brace rule. Blank quoted spans, then find a '{'
+        # that starts a token (preceded by start/space/;/) and is followed by
+        # whitespace/EOF). Never matches ${VAR:-a b} or {1..10} (V3-R10). A
+        # header-only trailing '{' allows read_only (V3-R9); interior content is
+        # classified fail-closed through the shared body classifier (R16).
         if ($firstWord -match '^\w+\(\)' -or ($Command.Trim() -match '^function\s+\w+\s*\{')) {
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (function definition)" -MatchedPattern $firstWord -Risk "none" -Source 'structural'
+            $f7Blank = [regex]::Replace($Command, '"[^"]*"|''[^'']*''', '""')
+            $f7Brace = [regex]::Match($f7Blank, '(?<=^|[\s;)])\{(?=\s|$)')
+            if ($f7Brace.Success) {
+                $f7Body = $Command.Substring($f7Brace.Index + 1).Trim()
+                if ($f7Body.EndsWith('}')) { $f7Body = $f7Body.Substring(0, $f7Body.Length - 1).Trim() }
+                if ($f7Body -ne '') {
+                    $f7Result = Resolve-ShellBody -Body $f7Body -Domain $Domain -Label 'function body' -Config $Config -Ctx $Ctx
+                    if ($null -ne $f7Result) { return $f7Result }
+                }
+            }
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (function definition)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only" -Source 'structural'
         }
 
         # 2.5f: Closing braces / standalone braces (function body delimiters)
@@ -1645,6 +2156,23 @@ function Resolve-Command {
 
         # 2.5g: Linux variable assignment stripping: VAR=value, VAR="...", VAR=$(...)
         if ($firstWord -match '^[A-Za-z_]\w*=') {
+            # v6 F10: check EVERY leading VAR= name against denied_env_vars_regex
+            # BEFORE stripping. Execution/config-hijacking vars (GIT_PAGER,
+            # GIT_CONFIG_*, NODE_OPTIONS, LD_PRELOAD, HOME, ...) must ask even
+            # when the wrapped command itself is read-only.
+            $envPrefixDenied = $null
+            foreach ($t in @($Command.Trim() -split '\s+')) {
+                if ($t -match '^([A-Za-z_][A-Za-z0-9_]*)=') {
+                    if (Test-DeniedEnvVarName -Name $Matches[1]) { $envPrefixDenied = $Matches[1]; break }
+                    continue
+                }
+                break
+            }
+            if ($envPrefixDenied) {
+                return New-ResolutionResult -Decision 'ask' `
+                    -Reason "denied env var in command prefix: $envPrefixDenied (fail-closed)" `
+                    -MatchedPattern 'denied-env-var' -Risk 'unknown' -Tier 'modifying'
+            }
             $stripped = $Command.Trim() -replace '^[A-Za-z_]\w*=(("[^"]*"|''[^'']*''|\$\([^)]*\)|\S*)\s*)+', ''
             if (-not $stripped) {
                 return New-ResolutionResult -Decision "allow" -Reason "$firstWord (variable assignment)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only" -Source 'structural'
@@ -1652,9 +2180,60 @@ function Resolve-Command {
             # Re-classify the command after variable assignment
             $innerResult = Resolve-Command -Command $stripped -Domain $Domain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
             if ($innerResult.Decision -eq 'ask') {
-                return New-ResolutionResult -Decision "ask" -Reason "$($innerResult.Reason) (after var assignment)" -MatchedPattern $innerResult.MatchedPattern -Risk $innerResult.Risk
+                return New-ResolutionResult -Decision "ask" -Reason "$($innerResult.Reason) (after var assignment)" -MatchedPattern $innerResult.MatchedPattern -Risk $innerResult.Risk -Tier $innerResult.Tier
             }
-            return New-ResolutionResult -Decision "allow" -Reason "$firstWord $($innerResult.Reason) (after var assignment)" -MatchedPattern $firstWord -Risk "none" -Source 'structural'
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord $($innerResult.Reason) (after var assignment)" -MatchedPattern $firstWord -Risk "none" -Tier $innerResult.Tier -Source 'structural'
+        }
+
+        # 2.5d-export (v6 F10): 'export VAR=value' / 'export VAR' assignment rules.
+        # Denied vars ask (denied-env-var, modifying); plain exports allow read_only.
+        if ($firstWord -in @('export', 'declare', 'typeset', 'local', 'readonly')) {
+            $expRest = ($Command.Trim() -replace "^$firstWord\s+", '').Trim()
+            if ($expRest -match '^-') {
+                # Flag forms (export -f/-p etc.) are not value assignments; keep the
+                # existing builtin allow but tiered read_only.
+                return New-ResolutionResult -Decision "allow" -Reason "$firstWord (shell builtin)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only" -Source 'structural'
+            }
+            foreach ($t in @($expRest -split '\s+')) {
+                if ($t -match '^([A-Za-z_][A-Za-z0-9_]*)=') {
+                    if (Test-DeniedEnvVarName -Name $Matches[1]) {
+                        return New-ResolutionResult -Decision 'ask' `
+                            -Reason "denied env var in ${firstWord}: $($Matches[1]) (fail-closed)" `
+                            -MatchedPattern 'denied-env-var' -Risk 'unknown' -Tier 'modifying'
+                    }
+                }
+            }
+            return New-ResolutionResult -Decision "allow" -Reason "$firstWord (shell builtin)" -MatchedPattern $firstWord -Risk "none" -Tier "read_only" -Source 'structural'
+        }
+
+        # 2.5d-set (v6 F10): CMD 'set' on the Linux path.
+        #   set /p X=            -> ask modifying (reads stdin, writes env)
+        #   set "VAR=val"        -> denied_env_vars_regex check -> modifying ask
+        #   set /a expr          -> allow read_only (arithmetic on local vars)
+        #   set / VAR / set VAR  -> allow read_only (query)
+        if ($firstWord -eq 'set') {
+            $setRest = ($Command.Trim() -replace '^set\s+', '').Trim()
+            if ($setRest -match '^/p(\s|$)') {
+                return New-ResolutionResult -Decision 'ask' `
+                    -Reason 'set /p reads stdin into an environment variable' `
+                    -MatchedPattern 'set' -Risk 'unknown' -Tier 'modifying'
+            }
+            if ($setRest -match '^/a(\s|$)') {
+                return New-ResolutionResult -Decision 'allow' -Reason 'set /a arithmetic (read-only)' -MatchedPattern 'set' -Risk 'none' -Tier 'read_only' -Source 'structural'
+            }
+            $setDenied = $null
+            foreach ($t in @($setRest -split '\s+')) {
+                $tv = $t.Trim('"')
+                if ($tv -match '^([A-Za-z_][A-Za-z0-9_]*)=') {
+                    if (Test-DeniedEnvVarName -Name $Matches[1]) { $setDenied = $Matches[1]; break }
+                }
+            }
+            if ($setDenied) {
+                return New-ResolutionResult -Decision 'ask' `
+                    -Reason "denied env var in set: $setDenied (fail-closed)" `
+                    -MatchedPattern 'denied-env-var' -Risk 'unknown' -Tier 'modifying'
+            }
+            return New-ResolutionResult -Decision 'allow' -Reason 'set (environment query)' -MatchedPattern 'set' -Risk 'none' -Tier 'read_only' -Source 'structural'
         }
 
         # 2.5h: Standalone heredoc delimiters / markers (single bare word, no args).
@@ -1666,7 +2245,18 @@ function Resolve-Command {
         # heredoc tags conventionally never contain '-'), so unknown hyphenated
         # binaries reach the generic 'unknown command' ask fail-closed.
         $bareToken = $Command.Trim()
-        if ($bareToken -notmatch '\s' -and $bareToken -notmatch '[()]' -and $bareToken -notmatch '::' -and $bareToken -notmatch '\.' -and $bareToken -notmatch '-') {
+        # v6 P8: a bare interpreter/wrapper/sink head (python, node, ssh, xargs,
+        # iex, ...) must never get the marker allow -- it would let Branch 7's
+        # certification see a read_only structural allow for a code sink.
+        $bareLower = $bareToken.ToLowerInvariant()
+        # Remote nested tokens (e.g. the subsystem NAME in 'ssh -s host sftp')
+        # never execute locally and never read local stdin, so the P8 sink
+        # reject (a LOCAL stdin-code-execution concern) does not apply to them.
+        $bareIsSink = (-not $IsRemote) -and (
+                      ($script:StdinProgramSinks -contains $bareLower) -or
+                      ($script:ShellInterpWrapperHeads -contains $bareLower) -or
+                      ($bareLower -in @('iex', 'invoke-expression', 'sal', 'nal', '%')))
+        if (-not $bareIsSink -and $bareToken -notmatch '\s' -and $bareToken -notmatch '[()]' -and $bareToken -notmatch '::' -and $bareToken -notmatch '\.' -and $bareToken -notmatch '-') {
             # v6 P8: marker allows are stamped Source='structural' so Step 0a
             # Branch 7 can never use them to certify a stdin-carrying command,
             # and are explicitly read_only so every subresult carries a tier

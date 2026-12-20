@@ -1997,8 +1997,11 @@ function Find-NestedCommands {
         return $nested
     }
 
-    # bash -c '<inner>' or sh -c '<inner>'
-    if ($trimmed -match '^(?:bash|sh)\s+-c\s+["''](.+)["'']\s*$') {
+    # bash [-opts] -<bundle-with-c> '<inner>' or sh variant (v6 1c: closed
+    # pre-c option set per spec 3.4.2; --rcfile/--init-file are OUTSIDE the
+    # closed set, so 'bash --rcfile evil.sh -ic "ls"' never unwraps).
+    $bashPre = '(?:\s+(?:--login|--norc|--noprofile|--posix|-l|-i|-e|-u|-x|-f|-n|-v|-o\s+\S+))*'
+    if ($trimmed -match ('^(?:bash|sh)' + $bashPre + '\s+-[lieuxfnv]*c[lieuxfnv]*\s+["''](.+)["'']\s*$')) {
 
         $innerCommand = $Matches[1]
         $innerDomain = 'linux'
@@ -2255,8 +2258,24 @@ function Find-NestedCommands {
     # xargs <command> — the command piped to xargs is executed as a nested command
     # e.g., "docker ps | xargs docker rm" → extract "docker rm"
     # e.g., "kubectl get pods | xargs kubectl delete pod" → extract "kubectl delete pod"
+    # xargs option flags (and their values) are skipped so the nested entry is the
+    # real program, e.g. "xargs -n1 echo" -> "echo" (mirrors Expand-CommandWrapper).
     if ($trimmed -match 'xargs\s+(.+)$') {
-        $innerCommand = $Matches[1].Trim()
+        $xrest = @($Matches[1].Trim() -split '\s+')
+        $xi = 0
+        while ($xi -lt $xrest.Count) {
+            $t = $xrest[$xi]
+            if ($t -match '^--replace(?:=.*)?$') { $xi++; continue }
+            if ($t -eq '-I' -and ($xi + 1) -lt $xrest.Count) { $xi += 2; continue }
+            if ($t -match '^-I(.+)$') { $xi++; continue }
+            if ($t -match '^-i(?:\[(.*)\])?$') { $xi++; continue }
+            if ($t -in @('-n','-L','-P','-d','-E','-s','-a') -and ($xi + 1) -lt $xrest.Count) { $xi += 2; continue }
+            if ($t -in @('-l','0','--null','--verbose','--no-run-if-empty','-r')) { $xi++; continue }
+            if ($t.StartsWith('-')) { $xi++; continue }
+            break
+        }
+        if ($xi -ge $xrest.Count) { return $nested }
+        $innerCommand = ($xrest[$xi..($xrest.Count - 1)] -join ' ')
         $innerDomain = Get-CommandDomain -Command $innerCommand
 
         $nested += [PSCustomObject]@{
@@ -3756,6 +3775,332 @@ function Test-StaticDeniedByText {
     return $false
 }
 
+# v6 1c (INV-1): provider-drive / denied-env-variable WRITE detection on a
+# variable-reference token. $VarText is the variable text WITHOUT the leading
+# '$' (e.g. 'env:PATH', '{alias:Get-Date}', 'C:\temp\pwn.txt'). Returns the
+# diagnostic bucket ('denied-env-var' or 'provider-write') or $null when the
+# target is a benign memory-scope / non-denied env write.
+function Get-VariableWriteBucket {
+    param([string]$VarText, [PSCustomObject]$Config)
+    if ([string]::IsNullOrEmpty($VarText)) { return $null }
+    $t = $VarText
+    if ($t.StartsWith('{') -and $t.EndsWith('}')) { $t = $t.Substring(1, $t.Length - 2) }
+    # ${C:\path} form: a qualified filesystem path is a provider write.
+    if ($t -match '^[A-Za-z]:[\\/]') { return 'provider-write' }
+    # ${HKLM:...} / registry paths
+    if ($t -match '(?i)^hklm:\\') { return 'provider-write' }
+    if ($t -match '(?i)^hkcu:\\') { return 'provider-write' }
+    # provider:rest form
+    if ($t -match '^([A-Za-z][A-Za-z0-9_.\-]*):(.*)$') {
+        $prov = $Matches[1].ToLowerInvariant()
+        $rest = $Matches[2]
+        if ($prov -eq 'env') {
+            $name = $rest
+            if ($name.StartsWith('{') -and $name.EndsWith('}')) { $name = $name.Substring(1, $name.Length - 2) }
+            if ($name -match '^\$') { return 'provider-write' }   # dynamic name: fail closed
+            $denyRe = $null
+            if ($Config -and (Get-Member -InputObject $Config -Name '_deniedEnvVarRegex' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
+                $denyRe = $Config._deniedEnvVarRegex
+            }
+            if ($denyRe -and $name -match $denyRe) { return 'denied-env-var' }
+            return $null
+        }
+        if ($prov -in @('variable','global','script','local','private')) { return $null }
+        return 'provider-write'
+    }
+    return $null
+}
+
+# v6 1c (INV-1): first provider/env write inside an AST subtree, as the raw
+# variable text. Used for assignment LHS and ++/-- operand checks.
+function Find-VariableWriteTarget {
+    param($Ast, [PSCustomObject]$Config)
+    if ($null -eq $Ast) { return $null }
+    $vars = $Ast.FindAll({
+        $args[0] -is [System.Management.Automation.Language.VariableExpressionAst]
+    }, $true)
+    foreach ($v in $vars) {
+        $vt = "$($v.VariablePath.UserPath)"
+        if (Get-VariableWriteBucket -VarText $vt -Config $Config) { return $vt }
+    }
+    return $null
+}
+
+# v6 1c: True when a ForEach-Object -MemberName / bareword member name passes
+# the allowlist (safe_expressions.member_name_allowlist UNION
+# dotnet_method_allowlist).
+function Test-ForEachMemberAllowlisted {
+    param([string]$Member, [PSCustomObject]$Config)
+    if (-not $Config -or [string]::IsNullOrEmpty($Member)) { return $false }
+    if ((Get-Member -InputObject $Config -Name '_memberNameAllowlist' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+        $Config._memberNameAllowlist -and $Config._memberNameAllowlist.Contains($Member)) { return $true }
+    if ((Get-Member -InputObject $Config -Name '_dotnetMethodAllowlist' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+        $Config._dotnetMethodAllowlist -and $Config._dotnetMethodAllowlist.Contains($Member)) { return $true }
+    return $false
+}
+
+# v6 1c: first ForEach-Object member-invocation form in a subtree (bareword
+# member or -MemberName). Returns @{ Member; Dynamic; Site } or $null when no
+# member form is present. Allowlist decisions are left to the caller.
+function Find-ForEachMemberNameViolation {
+    param($Ast, [PSCustomObject]$Config)
+    if ($null -eq $Ast) { return $null }
+    $cmds = $Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)
+    foreach ($c in $cmds) {
+        $head = "$($c.GetCommandName())"
+        if (-not $head) { continue }
+        $hl = $head.ToLowerInvariant()
+        if ($script:PsAliasCanonical.ContainsKey($hl)) { $hl = $script:PsAliasCanonical[$hl].ToLowerInvariant() }
+        if ($hl -ne 'foreach-object') { continue }
+        $member = $null
+        $dyn = $false
+        $elems = @($c.CommandElements)
+        for ($i = 1; $i -lt $elems.Count; $i++) {
+            $e = $elems[$i]
+            if ($e -is [System.Management.Automation.Language.CommandParameterAst]) {
+                $pn = "$($e.ParameterName)".ToLowerInvariant()
+                if (($pn -eq 'm' -or $pn -eq 'member' -or $pn -eq 'membername') -and ($i + 1) -lt $elems.Count) {
+                    $nx = $elems[$i + 1]
+                    if ($nx -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $member = $nx.Value }
+                    else { $dyn = $true }
+                    break
+                }
+                continue
+            }
+            if ($e -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                # bareword member name, unless it is a parameter value already consumed
+                if ($member) { break }
+                $member = $e.Value
+                break
+            }
+            if ($e -is [System.Management.Automation.Language.VariableExpressionAst] -or
+                $e -is [System.Management.Automation.Language.CommandExpressionAst]) {
+                $dyn = $true; break
+            }
+            break
+        }
+        if ($dyn) { return @{ Member = '(dynamic)'; Dynamic = $true; Site = $c.Extent.Text.Trim() } }
+        if (-not $member) { continue }
+        return @{ Member = $member; Dynamic = $false; Site = $c.Extent.Text.Trim() }
+    }
+    return $null
+}
+
+# v6 1c (INV-1): first .NET method call in a subtree that fails the Test-SafeAst
+# allowlist mini-check. Mirrors the InvokeMemberExpressionAst arm's precedence
+# (static deny beats allow). Returns @{ Name; Static; Type } or $null.
+function Find-UnsafeInvokeMember {
+    param($Ast, [PSCustomObject]$Config)
+    if ($null -eq $Ast) { return $null }
+    $calls = $Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true)
+    foreach ($c in $calls) {
+        $methodName = $null
+        if ($c.Member -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            $methodName = $c.Member.Value
+        }
+        if (-not $methodName) {
+            return @{ Name = '(dynamic)'; Static = $false; Type = '' }
+        }
+        $isStatic = ($c.Expression -is [System.Management.Automation.Language.TypeExpressionAst])
+        if (-not $isStatic) {
+            $ok = $false
+            if ($Config -and (Get-Member -InputObject $Config -Name '_dotnetMethodAllowlist' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+                $Config._dotnetMethodAllowlist -and $Config._dotnetMethodAllowlist.Contains($methodName)) { $ok = $true }
+            if (-not $ok -and $Config -and
+                (Get-Member -InputObject $Config -Name '_dotnetMethodAllowlistRegex' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
+                foreach ($re in @($Config._dotnetMethodAllowlistRegex)) {
+                    if ($null -eq $re) { continue }
+                    if ($methodName -match $re) { $ok = $true; break }
+                }
+            }
+            if (-not $ok) { return @{ Name = $methodName; Static = $false; Type = '' } }
+            continue
+        }
+        # static call
+        $writtenType = "$($c.Expression.TypeName.FullName)"
+        $writtenKey = "${writtenType}::${methodName}"
+        $refl = $null
+        try { $refl = $c.Expression.TypeName.GetReflectionType() } catch { $refl = $null }
+        if ($Config -and (Get-Member -InputObject $Config -Name '_dotnetStaticMethodDenylist' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+            $Config._dotnetStaticMethodDenylist) {
+            if ($Config._dotnetStaticMethodDenylist.Contains($writtenKey) -or $Config._dotnetStaticMethodDenylist.Contains($methodName) -or
+                ($refl -and $Config._dotnetStaticMethodDenylist.Contains("$($refl.FullName)::$methodName"))) {
+                return @{ Name = $methodName; Static = $true; Type = $writtenType }
+            }
+        }
+        if ($Config -and (Get-Member -InputObject $Config -Name '_dotnetStaticMethodDenylistRegex' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
+            foreach ($re in @($Config._dotnetStaticMethodDenylistRegex)) {
+                if ($null -eq $re) { continue }
+                if ($writtenKey -match $re -or $methodName -match $re -or
+                    ($refl -and "$($refl.FullName)::$methodName" -match $re)) {
+                    return @{ Name = $methodName; Static = $true; Type = $writtenType }
+                }
+            }
+        }
+        $ok = $false
+        if ($Config -and (Get-Member -InputObject $Config -Name '_dotnetStaticMethodAllowlist' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+            $Config._dotnetStaticMethodAllowlist) {
+            if ($Config._dotnetStaticMethodAllowlist.Contains($writtenKey)) { $ok = $true }
+            if (-not $ok -and $refl -and $Config._dotnetStaticMethodAllowlist.Contains("$($refl.FullName)::$methodName")) { $ok = $true }
+        }
+        if (-not $ok -and $Config -and
+            (Get-Member -InputObject $Config -Name '_dotnetStaticMethodAllowlistRegex' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
+            foreach ($re in @($Config._dotnetStaticMethodAllowlistRegex)) {
+                if ($null -eq $re) { continue }
+                if ($writtenKey -match $re) { $ok = $true; break }
+                if ($refl -and "$($refl.FullName)::$methodName" -match $re) { $ok = $true; break }
+            }
+        }
+        if (-not $ok) { return @{ Name = $methodName; Static = $true; Type = $writtenType } }
+    }
+    return $null
+}
+
+# v6 1c (INV-1): provider/env WRITE sites inside a subtree, position-aware
+# (assignment LHS and ++/-- operands only -- reading $env:PATH is not a write).
+# Returns an array of @{ Site; Bucket }.
+function Find-UnsafeWriteSites {
+    param($Ast, [PSCustomObject]$Config)
+    $sites = @()
+    if ($null -eq $Ast) { return ,$sites }
+    foreach ($a in $Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)) {
+        $lhs = $a.Left
+        if ($lhs -is [System.Management.Automation.Language.VariableExpressionAst]) {
+            $vt = "$($lhs.VariablePath.UserPath)"
+            $b = Get-VariableWriteBucket -VarText $vt -Config $Config
+            if ($b) { $sites += @{ Site = $a.Extent.Text.Trim(); Bucket = $b } }
+        }
+    }
+    foreach ($u in $Ast.FindAll({ $args[0] -is [System.Management.Automation.Language.UnaryExpressionAst] }, $true)) {
+        # UnaryExpressionAst.Operator is null on this AST version; TokenKind is the discriminator.
+        $op = "$($u.TokenKind)"
+        if ($op -notmatch '(PlusPlus|MinusMinus)$') { continue }
+        if ($u.Child -is [System.Management.Automation.Language.VariableExpressionAst]) {
+            $vt = "$($u.Child.VariablePath.UserPath)"
+            $b = Get-VariableWriteBucket -VarText $vt -Config $Config
+            if ($b) { $sites += @{ Site = $u.Extent.Text.Trim(); Bucket = $b } }
+        }
+    }
+    return ,$sites
+}
+
+# v6 1c (design Stage-2): unsafe expressions nested INSIDE otherwise-allowed
+# cmdlet calls (ForEach-Object { $_.Delete() }, Write-Output ($svc.Stop()),
+# hashtable calculated properties, provider/env writes beside commands). The
+# command walker only sees CommandAsts, so these sites would otherwise be
+# invisible to Resolve-Command. Each site becomes one atomic-ask entry carrying
+# the truthful diagnostic (Tier/MatchedPattern included). Statements with NO
+# CommandAst are skipped -- the engine's 4b-2b/4b-3 branches certify those
+# whole-statement and would double-count.
+function Get-PowerShellUnsafeExpressions {
+    param(
+        [string]$Command,
+        [PSCustomObject]$Config = $null
+    )
+    $results = @()
+    $astType = 'System.Management.Automation.Language.Parser' -as [type]
+    if (-not $astType) { return $results }
+    $toks = $null; $errs = $null
+    try { $root = $astType::ParseInput($Command, [ref]$toks, [ref]$errs) } catch { return $results }
+    if (-not $root -or -not $root.EndBlock) { return $results }
+    if ($errs -and $errs.Count -gt 0) { return $results }
+
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($stmt in $root.EndBlock.Statements) {
+        $hasCmd = @($stmt.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)).Count -gt 0
+        if (-not $hasCmd) { continue }
+
+        $sites = @()
+        foreach ($call in $stmt.FindAll({ $args[0] -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true)) {
+            if (Find-UnsafeInvokeMember -Ast $call -Config $Config) {
+                $sites += @{ Text = $call.Extent.Text.Trim() }
+            }
+        }
+        $f4 = Find-ForEachMemberNameViolation -Ast $stmt -Config $Config
+        if ($f4) {
+            if ($f4.Dynamic) {
+                $sites += @{ Text = $f4.Site }
+            }
+            elseif (-not (Test-ForEachMemberAllowlisted -Member $f4.Member -Config $Config)) {
+                $sites += @{ Text = $f4.Site }
+            }
+        }
+        foreach ($w in @(Find-UnsafeWriteSites -Ast $stmt -Config $Config)) {
+            $sites += @{ Text = $w.Site }
+        }
+
+        foreach ($s in $sites) {
+            $txt = "$($s.Text)".Trim()
+            if (-not $txt) { continue }
+            if (-not $seen.Add($txt)) { continue }
+            $diag = Get-UnsafeAstDiagnostic -Text $txt -Config $Config
+            $reason = $null; $tier = 'unclassified'; $mp = $null
+            if ($diag) {
+                $reason = $diag.Reason
+                if ($diag.Tier) { $tier = $diag.Tier }
+                $mp = $diag.MatchedPattern
+            }
+            if (-not $reason) { $reason = "unsafe PowerShell expression: $txt" }
+            $results += [PSCustomObject]@{
+                CommandText    = $txt
+                Domain         = 'powershell'
+                IsPipeline     = $false
+                ParentCommand  = $null
+                AtomicReason   = $reason
+                Tier           = $tier
+                MatchedPattern = $mp
+            }
+        }
+    }
+    return $results
+}
+
+# v6 1c: diagnostic for a statement the command walker cannot name (atomic
+# path). Returns @{ Tier; Reason; MatchedPattern } or $null (generic unknown).
+function Get-UnsafeAstDiagnostic {
+    param([string]$Text, [PSCustomObject]$Config)
+    $astType = 'System.Management.Automation.Language.Parser' -as [type]
+    if (-not $astType) { return $null }
+    $toks = $null; $errs = $null
+    try { $root = $astType::ParseInput($Text, [ref]$toks, [ref]$errs) } catch { return $null }
+    if (-not $root -or ($errs -and $errs.Count -gt 0)) { return $null }
+    $f4 = Find-ForEachMemberNameViolation -Ast $root -Config $Config
+    if ($f4) {
+        if ($f4.Dynamic) {
+            return @{ Tier = 'unclassified'; Reason = 'ForEach-Object -MemberName value is not a constant string'; MatchedPattern = 'foreach-member' }
+        }
+        if (Test-ForEachMemberAllowlisted -Member $f4.Member -Config $Config) {
+            return @{ Tier = 'read_only'; Reason = ('ForEach-Object -MemberName .{0}() allowlisted' -f $f4.Member); MatchedPattern = 'foreach-member' }
+        }
+        return @{ Tier = 'unclassified'
+                  Reason = ('instance member via ForEach-Object -MemberName not on allowlist: .{0}()' -f $f4.Member)
+                  MatchedPattern = 'foreach-member' }
+    }
+    $wt = Find-VariableWriteTarget -Ast $root -Config $Config
+    if ($wt) {
+        $bucket = Get-VariableWriteBucket -VarText $wt -Config $Config
+        if ($bucket -eq 'denied-env-var') {
+            return @{ Tier = 'modifying'; Reason = ('denied environment variable write: {0}' -f $wt); MatchedPattern = 'denied-env-var' }
+        }
+        return @{ Tier = 'unclassified'; Reason = ('provider write via variable syntax: {0}' -f $wt); MatchedPattern = $null }
+    }
+    $mc = Find-UnsafeInvokeMember -Ast $root -Config $Config
+    if ($mc) {
+        if ($mc.Static) {
+            if (Test-StaticDeniedByText -Config $Config -TypeName $mc.Type -MethodName $mc.Name) {
+                return @{ Tier = 'unclassified'
+                          Reason = ('static method denied by denylist: [{0}]::{1} (see safe_expressions.dotnet_static_method_denylist)' -f $mc.Type, $mc.Name)
+                          MatchedPattern = $null }
+            }
+            return @{ Tier = 'unclassified'; Reason = ('static method not on allowlist: [{0}]::{1}' -f $mc.Type, $mc.Name); MatchedPattern = $null }
+        }
+        return @{ Tier = 'unclassified'
+                  Reason = ('unsafe PowerShell expression: instance method not on allowlist: .{0}()' -f $mc.Name)
+                  MatchedPattern = $null }
+    }
+    return $null
+}
+
 function Test-SafeAst {
     param(
         $Ast,
@@ -3777,6 +4122,10 @@ function Test-SafeAst {
                      ($lhs -is [System.Management.Automation.Language.IndexExpressionAst]) -or
                      ($lhs -is [System.Management.Automation.Language.ArrayLiteralAst])
             if (-not $lhsOk) { return $false }
+            # v6 1c (INV-1): provider-drive / denied env variable writes.
+            if ($lhs -is [System.Management.Automation.Language.VariableExpressionAst]) {
+                if (Get-VariableWriteBucket -VarText "$($lhs.VariablePath.UserPath)" -Config $Config) { return $false }
+            }
             return (Test-SafeAst -Ast $Ast.Left -AllowedCommands $AllowedCommands -Config $Config) -and
                    (Test-SafeAst -Ast $Ast.Right -AllowedCommands $AllowedCommands -Config $Config)
         }
@@ -3931,7 +4280,49 @@ function Test-SafeAst {
                    (Test-SafeAst -Ast $Ast.Right -AllowedCommands $AllowedCommands -Config $Config)
         }
         'UnaryExpressionAst' {
+            # v6 1c (INV-1): ++/-- on a provider-drive or denied-env variable is
+            # a write (e.g. '${C:\temp\n.txt}++'); the operand must pass the
+            # same write-bucket gate as an assignment LHS.
+            $op = "$($Ast.TokenKind)"
+            if ($op -match '(PlusPlus|MinusMinus)$') {
+                $child = $Ast.Child
+                if ($child -is [System.Management.Automation.Language.VariableExpressionAst]) {
+                    if (Get-VariableWriteBucket -VarText "$($child.VariablePath.UserPath)" -Config $Config) { return $false }
+                }
+            }
             return Test-SafeAst -Ast $Ast.Child -AllowedCommands $AllowedCommands -Config $Config
+        }
+        'ParamBlockAst' {
+            # v6 1c: 'param($x = <expr>)' defaults EXECUTE on every call - the
+            # default value expressions must be certified ('& { param($x = $svc.Stop()) }').
+            foreach ($p in $Ast.Parameters) {
+                if (-not (Test-SafeAst -Ast $p -AllowedCommands $AllowedCommands -Config $Config)) { return $false }
+            }
+            return $true
+        }
+        'ParameterAst' {
+            return Test-SafeAst -Ast $Ast.DefaultValue -AllowedCommands $AllowedCommands -Config $Config
+        }
+        'UsingExpressionAst' {
+            # v6 1c: '$using:x' inside a remote scriptblock references an OUTER
+            # variable's VALUE (serialized, never executed here) - inert.
+            return Test-SafeAst -Ast $Ast.Variable -AllowedCommands $AllowedCommands -Config $Config
+        }
+        'CommandParameterAst' {
+            # v6 1c: '-Flag' element; its bound value (if any) is the Argument.
+            return Test-SafeAst -Ast $Ast.Argument -AllowedCommands $AllowedCommands -Config $Config
+        }
+        {$_ -eq 'TernaryExpressionAst'} {
+            # v6 1c: PS 7 only (PS 5.1 never produces this node - string-name
+            # match keeps the switch PS 5.1-safe).
+            return (Test-SafeAst -Ast $Ast.Condition -AllowedCommands $AllowedCommands -Config $Config) -and
+                   (Test-SafeAst -Ast $Ast.IfTrue -AllowedCommands $AllowedCommands -Config $Config) -and
+                   (Test-SafeAst -Ast $Ast.IfFalse -AllowedCommands $AllowedCommands -Config $Config)
+        }
+        {$_ -eq 'PipelineChainAst'} {
+            # v6 1c: PS 7 'a && b' / 'a || b' chain node.
+            return (Test-SafeAst -Ast $Ast.Left -AllowedCommands $AllowedCommands -Config $Config) -and
+                   (Test-SafeAst -Ast $Ast.Right -AllowedCommands $AllowedCommands -Config $Config)
         }
         'IfStatementAst' {
             foreach ($clause in $Ast.Clauses) {
@@ -3980,7 +4371,38 @@ function Test-SafeAst {
             return Test-SafeAst -Ast $Ast.Body -AllowedCommands $AllowedCommands -Config $Config
         }
         'CommandAst' {
-            return ($null -ne $AllowedCommands) -and $AllowedCommands.Contains($Ast.Extent.Text.Trim())
+            # v6 1c (design 6.1.1): an allowed cmdlet is NOT an opaque leaf.
+            # Redirections write; element 0 must be walked when it is not a
+            # plain string (e.g. '& { ... }'); every argument element is walked
+            # so '($svc.Stop())' or '{ $_.Delete() }' inside allowed calls fails.
+            if ($null -eq $AllowedCommands) { return $false }
+            if (-not $AllowedCommands.Contains($Ast.Extent.Text.Trim())) { return $false }
+            if ($Ast.Redirections -and $Ast.Redirections.Count -gt 0) { return $false }
+            $elems = @($Ast.CommandElements)
+            for ($i = 0; $i -lt $elems.Count; $i++) {
+                $el = $elems[$i]
+                if ($i -eq 0 -and $el -is [System.Management.Automation.Language.StringConstantExpressionAst]) { continue }
+                if (-not (Test-SafeAst -Ast $el -AllowedCommands $AllowedCommands -Config $Config)) { return $false }
+            }
+            return $true
+        }
+        'FunctionDefinitionAst' {
+            # v6 1c (design 6.1.1): walk parameters and the full body.
+            foreach ($fp in $Ast.Parameters) {
+                if (-not (Test-SafeAst -Ast $fp -AllowedCommands $AllowedCommands -Config $Config)) { return $false }
+            }
+            return Test-SafeAst -Ast $Ast.Body -AllowedCommands $AllowedCommands -Config $Config
+        }
+        'ThrowStatementAst' {
+            return Test-SafeAst -Ast $Ast.Statement -AllowedCommands $AllowedCommands -Config $Config
+        }
+        {$_ -eq 'ExitStatementAst' -or $_ -eq 'ReturnStatementAst'} {
+            return Test-SafeAst -Ast $Ast.Pipeline -AllowedCommands $AllowedCommands -Config $Config
+        }
+        {$_ -eq 'BreakStatementAst' -or $_ -eq 'ContinueStatementAst'} {
+            # v6 1c (design 6.1.3): loop exits are pure control flow; the label
+            # is an inert string constant.
+            return $true
         }
         'CommandExpressionAst' {
             # A bare expression in command position (e.g., 'x' as an assignment
@@ -3991,11 +4413,19 @@ function Test-SafeAst {
             return Test-SafeAst -Ast $Ast.Expression -AllowedCommands $AllowedCommands -Config $Config
         }
         'ScriptBlockAst' {
-            $blocks = @($Ast.BeginBlock, $Ast.ProcessBlock, $Ast.EndBlock) | Where-Object { $_ }
+            # v6 1c (design 6.1.1, V2-R18): walk ParamBlock/DynamicParamBlock and
+            # CleanBlock in addition to Begin/Process/End.
+            if (-not (Test-SafeAst -Ast $Ast.ParamBlock -AllowedCommands $AllowedCommands -Config $Config)) { return $false }
+            if (-not (Test-SafeAst -Ast $Ast.DynamicParamBlock -AllowedCommands $AllowedCommands -Config $Config)) { return $false }
+            $blocks = @($Ast.BeginBlock, $Ast.ProcessBlock, $Ast.EndBlock, $Ast.CleanBlock) | Where-Object { $_ }
             foreach ($b in $blocks) {
                 if (-not (Test-SafeAst -Ast $b -AllowedCommands $AllowedCommands -Config $Config)) { return $false }
             }
             return $true
+        }
+        'FunctionParameterAst' {
+            # v6 1c: 'function f($a, $b = <expr>)' - default values execute on call.
+            return Test-SafeAst -Ast $Ast.DefaultValue -AllowedCommands $AllowedCommands -Config $Config
         }
         'ScriptBlockExpressionAst' {
             return Test-SafeAst -Ast $Ast.ScriptBlock -AllowedCommands $AllowedCommands -Config $Config

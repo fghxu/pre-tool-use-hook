@@ -785,6 +785,18 @@ function Invoke-ClassifyEngine {
         # unclassified [pscustomobject] fragments forcing unnecessary ask).
         $allCommands = $astCommands + $subshellCommands
 
+        # -- 4b-2-unsafe: unsafe expressions nested inside allowed cmdlet calls --
+        # v6 1c (design Stage-2): the command walker only sees CommandAsts, so
+        # an unsafe expression embedded in an OTHERWISE-ALLOWED cmdlet call
+        # (ForEach-Object { $_.Delete() }, Write-Output ($svc.Stop()), a
+        # hashtable calculated property, a provider/env write beside a command)
+        # never reaches Resolve-Command. Surface each such site as an atomic-ask
+        # entry carrying the truthful diagnostic (Tier/MatchedPattern included).
+        $unsafeExprs = @(Get-PowerShellUnsafeExpressions -Command $command -Config $Config)
+        if ($unsafeExprs.Count -gt 0) {
+            $allCommands = @($allCommands) + $unsafeExprs
+        }
+
         # -- 4b-2b: CommandAst-free top-level statement certification (v6 1a) --
         # A top-level statement with NO CommandAst (e.g. '$null =
         # [System.IO.File]::WriteAllText(...)') is invisible to the command
@@ -811,13 +823,25 @@ function Invoke-ClassifyEngine {
                     if ($cmdCount4b2 -gt 0) { continue }
                     if (Test-SafeAst -Ast $st4b2 -AllowedCommands $ownCmds4b2 -Config $Config) { continue }
                     $stText4b2 = $st4b2.Extent.Text
-                    $allCommands = @($allCommands) + [PSCustomObject]@{
+                    # v6 1c: stamp the truthful diagnostic (provider-write /
+                    # denied-env-var / static-method / ForEach member) when the
+                    # AST helpers can name it; fall back to the generic wording.
+                    $diag4b2 = Get-UnsafeAstDiagnostic -Text $stText4b2 -Config $Config
+                    $entry4b2 = [PSCustomObject]@{
                         CommandText   = $stText4b2
                         Domain        = 'powershell'
                         IsPipeline    = $false
                         ParentCommand = $null
                         AtomicReason  = (Get-AtomicUnknownReason -Text $stText4b2 -Config $Config)
+                        Tier          = 'unclassified'
+                        MatchedPattern = $null
                     }
+                    if ($diag4b2) {
+                        $entry4b2.AtomicReason = $diag4b2.Reason
+                        if ($diag4b2.Tier) { $entry4b2.Tier = $diag4b2.Tier }
+                        $entry4b2.MatchedPattern = $diag4b2.MatchedPattern
+                    }
+                    $allCommands = @($allCommands) + $entry4b2
                 }
             }
         }
@@ -847,17 +871,29 @@ function Invoke-ClassifyEngine {
             $safeExpressions.Count -eq 0 -and
             (Test-PowerShellParses -Command $command)) {
         $atomicReason = Get-AtomicUnknownReason -Text $command -Config $Config
+        # v6 1c: prefer the truthful AST diagnostic (provider/env write, ++/--
+        # write, static method, ForEach member) over the generic regex wording.
+        $atomicTier = 'unclassified'
+        $atomicMp = $null
+        $diag4b3 = Get-UnsafeAstDiagnostic -Text $command -Config $Config
+        if ($diag4b3) {
+            $atomicReason = $diag4b3.Reason
+            if ($diag4b3.Tier) { $atomicTier = $diag4b3.Tier }
+            $atomicMp = $diag4b3.MatchedPattern
+        }
         # One synthetic entry carrying the pre-computed reason. It stays in
         # $allCommands (so count >= 1, no 4d early-return) and STEP 4e honors
         # its AtomicReason instead of re-resolving (Resolve-Command would emit
         # the generic 'unknown command' fallback). Nested/subshell commands are
         # still unioned so a wrapped modifying inner is not lost.
         $atomicEntry = [PSCustomObject]@{
-            CommandText   = $command
-            Domain        = 'powershell'
-            IsPipeline    = $false
-            ParentCommand = $null
-            AtomicReason  = $atomicReason
+            CommandText    = $command
+            Domain         = 'powershell'
+            IsPipeline     = $false
+            ParentCommand  = $null
+            AtomicReason   = $atomicReason
+            Tier           = $atomicTier
+            MatchedPattern = $atomicMp
         }
         $allCommands = @($atomicEntry) + $nestedCommands + $subshellCommands
     }
@@ -1028,6 +1064,16 @@ function Invoke-ClassifyEngine {
                 MatchedPattern = $null
                 Risk           = 'unknown'
                 Tier           = 'unclassified'
+            }
+            # v6 1c: unsafe-expression entries (Get-PowerShellUnsafeExpressions,
+            # 4b-2b diagnostics) stamp their own Tier/MatchedPattern so the
+            # 4f arbitration gate sees a known blocker (e.g. denied-env-var)
+            # and the subresult-tier assertions hold.
+            if ($sc.PSObject.Properties['MatchedPattern'] -and $sc.MatchedPattern) {
+                $r.MatchedPattern = $sc.MatchedPattern
+            }
+            if ($sc.PSObject.Properties['Tier'] -and $sc.Tier) {
+                $r.Tier = $sc.Tier
             }
             # Script drilldown FAILURE entry (2026-09-20, §8.3): stamp a KNOWN
             # blocker pattern so the AST-arbiter gate stays closed for drilldown
