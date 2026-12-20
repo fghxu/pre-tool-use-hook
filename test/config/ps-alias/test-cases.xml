@@ -1,0 +1,1172 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- PS-ALIAS SUITE - PowerShell alias routing (design 2026-12-20:
+     docs/superpowers/specs/2026-12-20/powershell-alias-routing-design.md).
+     Isolated fixture: test/config/ps-alias/config.json (ForEach-* / Where-* live in
+     read_only_verbs, so the canonical head must REACH Step 2 for the allow).
+
+     CONTRACT UNDER TEST (GREEN):
+       A bare, unquoted '%' / '?' / 'foreach' / 'where' command HEAD in the powershell
+       domain resolves through the frozen $script:PsAliasCanonical table and is then
+       classified exactly like ForEach-Object / Where-Object:
+         - SubResult.Command keeps the ORIGINAL text (design 3.4: Test-SafeAst and the
+           arbitration TierMap match on AST extent text) - pinned by Run-Tests.ps1 PA-08/09.
+         - The verb-path Reason carries an alias note:
+               ForEach-Object (alias %) (read-only verb: ForEach-)
+               Where-Object  (alias ?) (read-only verb: Where-)
+               ForEach-Object (alias foreach) (read-only verb: ForEach-)
+           MatchedPattern stays the verb prefix (ForEach- / Where-), Tier read_only.
+         - '?' is a PowerShell-only alias (design 3.2) and is captured as a head token, so
+           '? Length -gt 0' (no $_ marker) routes 'powershell' on its own.
+         - Every body check is UNCHANGED: modifying cmdlets, denied env writes, unlisted
+           .NET calls and the F4 member gate inside '% { ... }' / '? { ... }' still ask -
+           but with their OWN reason (never 'unknown command: % ...').
+         - Non-head forms are NOT rewritten (design 3.3): '%' quoted, & '%' , .\% , %x,
+           %% , ?x , %.exe keep today's fail-closed decisions. Modulo / percent / format
+           strings / bash job control / cmd %VAR% are untouched.
+
+     SCOPE NOTES:
+       - Phase 2 built-ins (gci, gc, sls, select, ft, ...) are deliberately NOT pinned.
+       - PsAlias-Tight (no whitespace between the alias and '{') extends design 3.3's
+         "every later step sees ForEach-Object": the Step 0a stdin gate tokenizes on
+         whitespace, so '%{$_}' must still certify as the ForEach-Object data consumer.
+
+     Run (both runtimes, plus unit pre-flights):
+       pwsh -NoProfile -File test/config/ps-alias/Run-Tests.ps1
+       powershell.exe -NoProfile -ExecutionPolicy Bypass -File src/TestRunner.ps1 -XmlPath test/config/ps-alias/test-cases.xml -ConfigPath test/config/ps-alias/config.json -->
+<commands>
+  <category-group name="PsAlias">
+
+    <!-- =====================================================================
+         PsAlias-Allow: design section 5 "Must allow"
+         ===================================================================== -->
+    <test-case expected="allow" reason="% scriptblock body resolves like ForEach-Object (design 5 must-allow)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name } - the headline false ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% with explicit -Process scriptblock" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % -Process { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -Process { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% as the only command of a range pipeline (1 SubResult)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>1..3 | % { $_ * 2 } - arithmetic inside the body</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[1..3 | % { $_ * 2 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% over a bare variable producer" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>$l | % { $_.Length } - property read in the body</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$l | % { $_.Length }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% body with an expandable string and $() nested property reads" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Select-String -Path a.txt -Pattern x | % { "$($_.LineNumber): $($_.Line)" } - user log shape</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Select-String -Path a.txt -Pattern x | % { "$($_.LineNumber): $($_.Line)" }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? scriptblock inside @(...) with .Count member access" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>@(Get-ChildItem | ? { $_.Length -gt 0 }).Count</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@(Get-ChildItem | ? { $_.Length -gt 0 }).Count]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? simplified syntax (no scriptblock) - the entry has no $_ marker, so the '?' head itself must route powershell (design 3.2)" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? Length -gt 0</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? Length -gt 0]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% body with a local assignment then an expandable string" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $n = $_.Name; "$n" }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $n = $_.Name; "$n" }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="bare % statement (no pipeline producer)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>% { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[% { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="bare ? statement" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>? { $_.Length -gt 0 }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[? { $_.Length -gt 0 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? simplified syntax standalone, no $_ anywhere - proves '?' is a PowerShell-only head token (design 3.2), today: domain linux + unknown command" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>? Length -gt 0</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[? Length -gt 0]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? simplified property-only form standalone" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>? Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[? Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="bare % head with no arguments = ForEach-Object bare (read-only verb)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>%</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[%]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="bare ? head with no arguments = Where-Object bare (read-only verb); today it only allows via the linux heredoc-marker fallback" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>?</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[?]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="bare % as a pipeline sink" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | %</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | %]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% with -InputObject scriptblock" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % -InputObject { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -InputObject { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% Name bareword member: F4 gate already canonicalizes (design 1 table) - must keep allowing after the normalization point lands" category="PsAlias-Allow"
+               subresult-matched-pattern="foreach-member" subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="2">
+      <description>Get-ChildItem | % Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% -MemberName allowlisted member" category="PsAlias-Allow"
+               subresult-matched-pattern="foreach-member" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <description>Get-ChildItem | % -MemberName Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -MemberName Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% -m short form of -MemberName" category="PsAlias-Allow"
+               subresult-matched-pattern="foreach-member" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <description>Get-ChildItem | % -m Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -m Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% FullName bareword member (allowlisted)" category="PsAlias-Allow"
+               subresult-matched-pattern="foreach-member" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <description>Get-ChildItem | % FullName</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % FullName]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? -Filter simplified form" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? -Filter *.txt</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? -Filter *.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? -Property with an uppercase comparison operator" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? -Property Length -GT 0</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? -Property Length -GT 0]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? -Not switch with a bare property" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? -Not PSIsContainer</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? -Not PSIsContainer]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? bare boolean property" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? PSIsContainer</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? PSIsContainer]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="the 'foreach' keyword alias normalizes through the same table" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias foreach)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | foreach { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | foreach { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="table lookup is case-insensitive (PowerShell aliases are)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | FOREACH { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | FOREACH { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="'where' routes dos_cmd (where.exe sovereignty) and keeps its explicit read_only allow - unchanged by the design" category="PsAlias-Allow"
+               subresult-matched-pattern="where" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <description>Get-ChildItem | where Length -gt 0</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | where Length -gt 0]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="'where' scriptblock form - unchanged (dos_cmd read_only)" category="PsAlias-Allow"
+               subresult-matched-pattern="where" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <description>Get-ChildItem | where { $_.Length -gt 0 }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | where { $_.Length -gt 0 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% { $_ } identity body" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_ }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_ }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="assignment head + % pipeline (the assignment is not a command; the % entry must allow)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>$items = Get-ChildItem | % { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$items = Get-ChildItem | % { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="modulo operator (%) inside the body is data, not a head" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Length % 2 }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Length % 2 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="percent sign inside a string literal in the body" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { "50%" }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { "50%" }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="'%' inside a -like pattern inside a ? body" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? { $_.Name -like "%x" }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? { $_.Name -like "%x" }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="allowlisted instance method (.ToUpper) inside the body" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name.ToUpper() }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name.ToUpper() }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="allowlisted instance method with arguments (.Substring) inside the body" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.FullName.Substring(0, 3) }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.FullName.Substring(0, 3) }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="read-only cmdlet inside the body is decomposed and allows; the % wrapper no longer blocks" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { Write-Host $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { Write-Host $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="strictness-gated cmdlet inside the body keeps its OWN tier (normal mode allow) - the % false ask was the only blocker" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="strictness_gated"
+               subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { Copy-Item a b }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { Copy-Item a b }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="strictness-gated Set-Content inside the body (normal mode)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="strictness_gated"
+               subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { Set-Content x y }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { Set-Content x y }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="nested pipeline with a ? stage inside the % body - both alias heads normalize" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { @(1,2) | ? { $_ -gt 1 } }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { @(1,2) | ? { $_ -gt 1 } }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="nested % inside a % body" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { % { $_ } }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { % { $_ } }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% with -Begin / -Process / -End blocks (all read-only)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % -Begin { $b = 1 } -Process { $_.Name } -End { $b }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -Begin { $b = 1 } -Process { $_.Name } -End { $b }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% body followed by an output redirect to a CWD file: the % entry allows and the redirect is path-policy allowed (editable_path)" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="editable_path"
+               subresult-matched-pattern="redirection-target" subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name } > out.txt</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name } > out.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? simplified syntax followed by an output redirect to a CWD file" category="PsAlias-Allow"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-tier="editable_path"
+               subresult-matched-pattern="redirection-target" subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? Length -gt 0 > out.txt</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? Length -gt 0 > out.txt]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="% with a common parameter after the scriptblock" category="PsAlias-Allow"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name } -ErrorAction Stop</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name } -ErrorAction Stop]]></copilot-command>
+    </test-case>
+
+    <!-- =====================================================================
+         PsAlias-Tight: no whitespace between the alias and '{' (or around '|').
+         Same head token per HeadTokenRegex ('%' / '?' stop at '{'); the Step 0a
+         stdin gate must not turn the whitespace-free form into a false ask.
+         ===================================================================== -->
+    <test-case expected="allow" reason="tight form: no spaces at all - %{$_} is % + scriptblock" category="PsAlias-Tight"
+               subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem|%{$_}</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem|%{$_}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="tight form: %{ with a spaced body (the reason names the alias; the cmdlet token keeps its whitespace-free spelling)" category="PsAlias-Tight"
+               subresult-reason-contains="(alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | %{ $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | %{ $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="tight body: % {$_} (no space inside the braces)" category="PsAlias-Tight"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % {$_}</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % {$_}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="tight form with ? - ?{$_} is ? + scriptblock" category="PsAlias-Tight"
+               subresult-reason-contains="(alias ?)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem|?{$_}</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem|?{$_}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="tight form: ?{ with a spaced body" category="PsAlias-Tight"
+               subresult-reason-contains="(alias ?)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ?{ $_.Length -gt 0 }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ?{ $_.Length -gt 0 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="tight pipe with the member form (already allowed by the F4 gate)" category="PsAlias-Tight"
+               subresult-matched-pattern="foreach-member" subresult-tier="read_only" subresult-no-tier="(empty);unclassified">
+      <description>Get-ChildItem |% Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem |% Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="extra whitespace around the alias" category="PsAlias-Tight"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem |   %   { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem |   %   { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="tab-separated pipe and alias (agents paste tab-indented one-liners)" category="PsAlias-Tight"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem[TAB]|[TAB]%[TAB]{ $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem	|	%	{ $_.Name }]]></copilot-command>
+    </test-case>
+
+    <!-- =====================================================================
+         PsAlias-Complex: multi-stage pipelines, statements, wrappers, comments,
+         multi-line bodies.
+         ===================================================================== -->
+    <test-case expected="allow" reason="two % stages in one pipeline" category="PsAlias-Complex"
+               subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name } | % { $_.ToUpper() }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name } | % { $_.ToUpper() }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="? stage then % member stage" category="PsAlias-Complex"
+               subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? { $_.PSIsContainer } | % Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? { $_.PSIsContainer } | % Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="four stages alternating % and ?" category="PsAlias-Complex"
+               subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="4" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name } | ? { $_ -like "*.txt" } | % { $_.ToUpper() }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name } | ? { $_ -like "*.txt" } | % { $_.ToUpper() }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="range producer, % stage, ? stage" category="PsAlias-Complex"
+               subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>1..3 | % { $_ * 2 } | ? { $_ -gt 2 }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[1..3 | % { $_ * 2 } | ? { $_ -gt 2 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="canonical Where-Object stage followed by an alias % stage" category="PsAlias-Complex"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | Where-Object { $_.Length -gt 0 } | % { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | Where-Object { $_.Length -gt 0 } | % { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="alias ? stage followed by canonical ForEach-Object" category="PsAlias-Complex"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | ? { $_ } | ForEach-Object { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? { $_ } | ForEach-Object { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="; chain: % pipeline then a read-only statement" category="PsAlias-Complex"
+               subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name }; Get-Date</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name }; Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="; chain: read-only statement then a % pipeline" category="PsAlias-Complex"
+               subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-Date; Get-ChildItem | % { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date; Get-ChildItem | % { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="; chain: % pipeline then a standalone ? statement" category="PsAlias-Complex"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="3" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name }; ? { $_.Length -gt 0 }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name }; ? { $_.Length -gt 0 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="trailing # comment after the % body" category="PsAlias-Complex"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_.Name } # trailing comment</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Name } # trailing comment]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="array literal producer" category="PsAlias-Complex"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="unknown command">
+      <description>@(1,2,3) | % { $_ }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[@(1,2,3) | % { $_ }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="parenthesized % member pipeline with .Count" category="PsAlias-Complex"
+               subresult-matched-pattern="foreach-member" subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="2">
+      <description>(Get-ChildItem | % Name).Count</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[(Get-ChildItem | % Name).Count]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="two IDENTICAL % stages dedupe to one SubResult (AST walker key) - exactly 2 SubResults" category="PsAlias-Complex"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % { $_ } | % { $_ }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_ } | % { $_ }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="two statements each with one % stage (different bodies, no dedupe)" category="PsAlias-Complex"
+               subresult-tier="read_only" subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>1..3 | % { $_ * 2 }; 1..3 | % { $_ * 3 }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[1..3 | % { $_ * 2 }; 1..3 | % { $_ * 3 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="pwsh -Command wrapper: the inner % pipeline is extracted and must allow too" category="PsAlias-Complex"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" reason-not-contains="unknown command">
+      <description>pwsh -NoProfile -Command "Get-ChildItem | % { $_.Name }"</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -Command "Get-ChildItem | % { $_.Name }"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="pwsh -Command wrapper around a ? simplified-syntax pipeline (no $_ marker)" category="PsAlias-Complex"
+               subresult-reason-contains="Where-Object (alias ?)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" reason-not-contains="unknown command">
+      <description>pwsh -NoProfile -Command "Get-ChildItem | ? Length -gt 0"</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -Command "Get-ChildItem | ? Length -gt 0"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="multi-line % body (CRLF inside the scriptblock)" category="PsAlias-Complex"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % {
+    $_.Name
+}</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % {
+    $_.Name
+}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="pwsh 7 only: % -Parallel scriptblock parameter is just another scriptblock argument" category="PsAlias-Complex" runtime="pwsh7"
+               subresult-reason-contains="ForEach-Object (alias %)" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="2" reason-not-contains="unknown command">
+      <description>Get-ChildItem | % -Parallel { $_ }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -Parallel { $_ }]]></copilot-command>
+    </test-case>
+
+    <!-- =====================================================================
+         PsAlias-Ask-Body: the % / ? stage now ALLOWS; the decomposed body still
+         blocks with its OWN reason. 'unknown command: % ...' must disappear.
+         ===================================================================== -->
+    <test-case expected="ask" reason="design 5 must-ask: Remove-Item inside % body (the % stage allows, the body blocks)" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying" subresult-count="3">
+      <description>Get-ChildItem | % { Remove-Item $_.FullName }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { Remove-Item $_.FullName }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="design 5 must-ask: Remove-Item inside ? body with a trailing $true" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying" subresult-count="3">
+      <description>Get-ChildItem | ? { Remove-Item $_.FullName; $true }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? { Remove-Item $_.FullName; $true }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="design 5 must-ask: git status sibling + % body Remove-Item (worst-case-wins; git status allows)" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying" subresult-count="4">
+      <description>git status; Get-ChildItem | % { Remove-Item $_.FullName }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[git status; Get-ChildItem | % { Remove-Item $_.FullName }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="Remove-Item alias 'ri' inside % body" category="PsAlias-Ask-Body"
+               reason-contains="ri (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { ri $_.FullName }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { ri $_.FullName }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="Remove-Item alias 'del' inside % body" category="PsAlias-Ask-Body"
+               reason-contains="del (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { del $_.FullName }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { del $_.FullName }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="iex inside % body (PowerShell.modifying, design 4 residual risk)" category="PsAlias-Ask-Body"
+               reason-contains="Invoke-Expression (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { iex "x" }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { iex "x" }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="sal (Set-Alias) inside % body" category="PsAlias-Ask-Body"
+               reason-contains="Set-Alias (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { sal x y }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { sal x y }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="modifying verb (Start-) inside % body" category="PsAlias-Ask-Body"
+               reason-contains="Start-" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { Start-Process x }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { Start-Process x }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="explicit modifying pattern inside % body" category="PsAlias-Ask-Body"
+               reason-contains="Stop-Process (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { Stop-Process -Name x }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { Stop-Process -Name x }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="denied env write inside % body" category="PsAlias-Ask-Body"
+               reason-contains="denied-env-var" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { $env:PATH = "x" }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $env:PATH = "x" }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="unlisted static .NET call inside % body" category="PsAlias-Ask-Body"
+               reason-contains="static method not on allowlist" reason-not-contains="unknown command" subresult-tier="unclassified">
+      <description>Get-ChildItem | % { [System.IO.File]::WriteAllText($_.FullName, "x") }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { [System.IO.File]::WriteAllText($_.FullName, "x") }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="Remove-Item inside a ? body" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | ? { Remove-Item x }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? { Remove-Item x }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="? simplified stage allows; a modifying sibling statement blocks" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | ? Length -gt 0; Remove-Item x</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? Length -gt 0; Remove-Item x]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="Remove-Item inside the -Begin block" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % -Begin { Remove-Item x } -Process { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -Begin { Remove-Item x } -Process { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="Remove-Item inside the -End block" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % -End { Remove-Item x } -Process { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -End { Remove-Item x } -Process { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="design 5 must-ask: Set-Alias redefines % (PowerShell.modifying); the later % { $_ } stage now allows" category="PsAlias-Ask-Body"
+               reason-contains="Set-Alias (high)" reason-not-contains="unknown command" subresult-tier="modifying" subresult-count="3">
+      <description>Set-Alias % Remove-Item -Force; Get-ChildItem | % { $_ }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Alias % Remove-Item -Force; Get-ChildItem | % { $_ }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="Set-Alias redefines ?" category="PsAlias-Ask-Body"
+               reason-contains="Set-Alias (high)" subresult-tier="modifying">
+      <description>Set-Alias ? Remove-Item -Force</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Set-Alias ? Remove-Item -Force]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="modifying statement BEFORE the % pipeline (worst-case-wins)" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Remove-Item x; Get-ChildItem | % { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Remove-Item x; Get-ChildItem | % { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="pwsh -Command wrapper: inner % body Remove-Item still blocks" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>pwsh -NoProfile -Command "Get-ChildItem | % { Remove-Item $_.FullName }"</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -Command "Get-ChildItem | % { Remove-Item $_.FullName }"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="% body Remove-Item followed by ; Get-Date" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { Remove-Item $_ } ; Get-Date</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { Remove-Item $_ } ; Get-Date]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="nested % inside % with Remove-Item in the inner body" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { % { Remove-Item x } }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { % { Remove-Item x } }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="nested pipeline inside the % body with a modifying ? body" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % { @(1,2) | ? { Remove-Item x; $true } }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { @(1,2) | ? { Remove-Item x; $true } }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="design 5 must-ask: unlisted instance method .Delete() inside % body (unsafe-expression scan)" category="PsAlias-Ask-Body"
+               reason-contains="instance method not on allowlist: .Delete()" reason-not-contains="unknown command" subresult-tier="unclassified">
+      <description>Get-ChildItem | % { $_.Delete() }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_.Delete() }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="unlisted instance method .Delete() inside ? body" category="PsAlias-Ask-Body"
+               reason-contains="instance method not on allowlist: .Delete()" reason-not-contains="unknown command" subresult-tier="unclassified">
+      <description>Get-ChildItem | ? { $_.Delete() }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? { $_.Delete() }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="? body Remove-Item followed by an allowing % Name stage" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | ? { Remove-Item $_.FullName; $true } | % Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? { Remove-Item $_.FullName; $true } | % Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="bare % statement with a modifying body" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>% { Remove-Item x }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[% { Remove-Item x }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="bare ? statement with a modifying body" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>? { Remove-Item x; $true }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[? { Remove-Item x; $true }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="Remove-Item with an interpolated target inside % body (unresolvable target)" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>1..3 | % { Remove-Item "f$_.txt" }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[1..3 | % { Remove-Item "f$_.txt" }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="multi-line % body with Remove-Item" category="PsAlias-Ask-Body"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying" subresult-count="3">
+      <description>Get-ChildItem | % {
+    Remove-Item $_.FullName
+}</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % {
+    Remove-Item $_.FullName
+}]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="pwsh 7 only: modifying body inside % -Parallel" category="PsAlias-Ask-Body" runtime="pwsh7"
+               reason-contains="Remove-Item (high)" reason-not-contains="unknown command" subresult-tier="modifying">
+      <description>Get-ChildItem | % -Parallel { Remove-Item x }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -Parallel { Remove-Item x }]]></copilot-command>
+    </test-case>
+
+    <!-- =====================================================================
+         PsAlias-Ask-Member: F4 ForEach-Object member gate reached through the
+         alias head (design 1: % Name allows, % Line asks). Parity with the
+         canonical forms pinned in PsAlias-Parity.
+         ===================================================================== -->
+    <test-case expected="ask" reason="design 5 must-ask: bareword member Delete via %" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-matched-pattern="foreach-member" subresult-tier="unclassified">
+      <description>Get-ChildItem | % Delete</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % Delete]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="-MemberName Delete via %" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-reason-contains="not on allowlist: .Delete()" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % -MemberName Delete</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -MemberName Delete]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="-m Delete via %" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-reason-contains="not on allowlist: .Delete()" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % -m Delete</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -m Delete]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="-MemberName Delete with a trailing switch" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-reason-contains="not on allowlist: .Delete()" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % -MemberName Delete -Force</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -MemberName Delete -Force]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="dynamic -MemberName value (variable) via %" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-reason-contains="not a constant string" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % -MemberName $m</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % -MemberName $m]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="dynamic bareword member (variable) via %" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-reason-contains="not a constant string" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % $m</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % $m]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="design 1 table: % Line asks because Line is not on member_name_allowlist (the deferred spec 2.2 list is out of scope here)" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-reason-contains="not on allowlist: .Line()" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % Line</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % Line]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="% Length asks exactly like ForEach-Object Length (property, not an allowlisted member)" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-reason-contains="not on allowlist: .Length()" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % Length</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % Length]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="bare % Delete statement" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-matched-pattern="foreach-member">
+      <description>% Delete</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[% Delete]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="a bareword that looks like a cmdlet is a MEMBER name here (same as ForEach-Object Remove-Item)" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % Remove-Item</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % Remove-Item]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="% Name allows, % Delete in the next stage blocks" category="PsAlias-Ask-Member"
+               reason-contains="foreach-member" reason-not-contains="unknown command" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | % Name | % Delete</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % Name | % Delete]]></copilot-command>
+    </test-case>
+
+    <!-- =====================================================================
+         PsAlias-Ask-Sink: the % / ? stage allows, a later pipeline SINK blocks
+         (stdin-consumer gate). The reason must name the sink, never the alias.
+         ===================================================================== -->
+    <test-case expected="ask" reason="% { $_ } allows; the bare Remove-Item sink is gated" category="PsAlias-Ask-Sink"
+               reason-contains="stdin-consumer-gate" reason-not-contains="unknown command" subresult-reason-contains="stdin consumer not certified read-only" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <description>Get-ChildItem | % { $_ } | Remove-Item</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_ } | Remove-Item]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="% { $_ } allows; Remove-Item $_ sink is gated" category="PsAlias-Ask-Sink"
+               reason-contains="stdin-consumer-gate" reason-not-contains="unknown command" subresult-reason-contains="stdin consumer not certified read-only" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <description>Get-ChildItem | % { $_ } | Remove-Item $_</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % { $_ } | Remove-Item $_]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="? and % stages allow; the Remove-Item sink is gated" category="PsAlias-Ask-Sink"
+               reason-contains="stdin-consumer-gate" reason-not-contains="unknown command" subresult-reason-contains="stdin consumer not certified read-only" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <description>Get-ChildItem | ? { $_ } | % { $_ } | Remove-Item $_</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ? { $_ } | % { $_ } | Remove-Item $_]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="% Name allows; the Remove-Item sink is gated (already the case today)" category="PsAlias-Ask-Sink"
+               reason-contains="stdin-consumer-gate" subresult-reason-contains="stdin consumer not certified read-only" subresult-matched-pattern="stdin-consumer-gate" subresult-no-tier="(empty)">
+      <description>Get-ChildItem | % Name | Remove-Item</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | % Name | Remove-Item]]></copilot-command>
+    </test-case>
+
+    <!-- =====================================================================
+         PsAlias-NoNormalize: NOT a bare unquoted head (design 3.3). These keep
+         today's fail-closed decisions - the rewrite must not reach them.
+         ===================================================================== -->
+    <test-case expected="ask" reason="single-quoted '%' is a string operand, not a bare head - unchanged unknown command" category="PsAlias-NoNormalize"
+               reason-contains="unknown command: '%' Name" subresult-tier="unclassified">
+      <description>Get-ChildItem | '%' Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | '%' Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="call operator &amp; % is not rewritten (design 3.3) - stdin gate fail-closed as today" category="PsAlias-NoNormalize"
+               reason-contains="stdin-consumer-gate" reason-not-contains="ForEach-Object" subresult-reason-contains="fail-closed">
+      <description>Get-ChildItem | &amp; % Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | & % Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="call operator with a quoted '%' (design 3.3 example) - unchanged" category="PsAlias-NoNormalize"
+               reason-contains="stdin-consumer-gate" reason-not-contains="ForEach-Object" subresult-reason-contains="fail-closed">
+      <description>Get-ChildItem | &amp; '%' Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | & '%' Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="relative path .\% is a program token, not the alias (design 3.3)" category="PsAlias-NoNormalize"
+               reason-contains="unknown command" subresult-tier="unclassified">
+      <description>Get-ChildItem | .\% Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | .\% Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="%x is a different token - stdin gate fail-closed as today" category="PsAlias-NoNormalize"
+               reason-contains="stdin-consumer-gate" reason-not-contains="ForEach-Object" subresult-reason-contains="fail-closed">
+      <description>Get-ChildItem | %x Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | %x Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="%% is a different token" category="PsAlias-NoNormalize"
+               reason-contains="stdin-consumer-gate" reason-not-contains="ForEach-Object" subresult-reason-contains="fail-closed">
+      <description>Get-ChildItem | %% Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | %% Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="?x is not the '?' alias - the head boundary must be exact" category="PsAlias-NoNormalize"
+               reason-contains="stdin-consumer-gate" reason-not-contains="Where-Object" subresult-reason-contains="fail-closed">
+      <description>Get-ChildItem | ?x Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ?x Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="?1 is a glob, not the alias" category="PsAlias-NoNormalize"
+               reason-contains="stdin-consumer-gate" reason-not-contains="Where-Object" subresult-reason-contains="fail-closed">
+      <description>Get-ChildItem | ?1 Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ?1 Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="a file-extension token is a program name, not the alias" category="PsAlias-NoNormalize"
+               reason-contains="unknown command" subresult-tier="unclassified">
+      <description>Get-ChildItem | %.exe Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | %.exe Name]]></copilot-command>
+    </test-case>
+
+    <!-- =====================================================================
+         PsAlias-NonInterference: '%' as modulo / percent / format / job spec /
+         env expansion, and non-alias pipeline sinks. Decisions must not move.
+         ===================================================================== -->
+    <test-case expected="allow" reason="design 5 non-interference: modulo in an assignment keeps its current decision" category="PsAlias-NonInterference">
+      <description>$x = 7 % 2</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$x = 7 % 2]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="design 5 non-interference: percent format string" category="PsAlias-NonInterference">
+      <description>"{0:P1}" -f 0.5</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA["{0:P1}" -f 0.5]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="modulo assignment + format string in one line (safe expression)" category="PsAlias-NonInterference">
+      <description>$x = 7 % 2; "{0:P1}" -f 0.5</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$x = 7 % 2; "{0:P1}" -f 0.5]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="bare modulo expression" category="PsAlias-NonInterference">
+      <description>7 % 2</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[7 % 2]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="modulo on a variable after an assignment statement" category="PsAlias-NonInterference">
+      <description>$n = 7; $n % 2</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[$n = 7; $n % 2]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="percent inside a cmdlet argument string" category="PsAlias-NonInterference"
+               subresult-matched-pattern="Write-Output" subresult-tier="read_only">
+      <description>Write-Output "50%"</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Write-Output "50%"]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="quoted percent sign as the only argument" category="PsAlias-NonInterference"
+               subresult-matched-pattern="Write-Host" subresult-tier="read_only">
+      <description>Write-Host '%'</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Write-Host '%']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="bare percent string literal" category="PsAlias-NonInterference">
+      <description>'50%'</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['50%']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="percent string in a -match expression" category="PsAlias-NonInterference">
+      <description>'50%' -match '%'</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA['50%' -match '%']]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="design 5 non-interference: bash job control %1 (linux domain) still asks" category="PsAlias-NonInterference"
+               reason-contains="shell-script-operand" subresult-reason-contains="shell script file execution not inspected" subresult-matched-pattern="shell-script-operand">
+      <description>bash %1</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash %1]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="bash job spec inside a -c string is inert data for the hook (unchanged marker allow)" category="PsAlias-NonInterference">
+      <description>bash -c '%1'</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -c '%1']]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="cmd.exe %VAR% expansion is untouched" category="PsAlias-NonInterference">
+      <description>cmd /c echo %PATH%</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cmd /c echo %PATH%]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="linux echo with a trailing percent is untouched" category="PsAlias-NonInterference">
+      <description>echo 50%</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo 50%]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="modulo in a pipeline sink EXPRESSION (head is $a, not an alias) keeps the stdin-gate ask" category="PsAlias-NonInterference"
+               reason-contains="stdin-consumer-gate" subresult-reason-contains="not certified read-only" subresult-matched-pattern="stdin-consumer-gate">
+      <description>Get-ChildItem | $a % 2</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | $a % 2]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="Phase 2 alias (select) is out of scope: decision only, must not regress" category="PsAlias-NonInterference">
+      <description>Get-ChildItem | select Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | select Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="Phase 2 alias (echo) with a $_ argument routes linux today - decision only" category="PsAlias-NonInterference">
+      <description>Get-ChildItem | echo $_.Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | echo $_.Name]]></copilot-command>
+    </test-case>
+
+    <!-- =====================================================================
+         PsAlias-Parity: the canonical forms' decisions AND reasons are unchanged
+         (design 5: "Reasons for ForEach-Object / Where-Object must be unchanged").
+         ===================================================================== -->
+    <test-case expected="allow" reason="canonical ForEach-Object reason is byte-identical (no alias note)" category="PsAlias-Parity"
+               subresult-reason-contains="ForEach-Object (read-only verb: ForEach-)" subresult-matched-pattern="ForEach-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="alias">
+      <description>ForEach-Object { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ForEach-Object { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="canonical Where-Object reason is byte-identical" category="PsAlias-Parity"
+               subresult-reason-contains="Where-Object (read-only verb: Where-)" subresult-matched-pattern="Where-" subresult-tier="read_only"
+               subresult-no-tier="(empty);unclassified" subresult-count="1" reason-not-contains="alias">
+      <description>Where-Object { $_.Length -gt 0 }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Where-Object { $_.Length -gt 0 }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="canonical ForEach-Object -Process form" category="PsAlias-Parity"
+               subresult-reason-contains="ForEach-Object (read-only verb: ForEach-)" subresult-tier="read_only" reason-not-contains="alias">
+      <description>Get-ChildItem | ForEach-Object -Process { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ForEach-Object -Process { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="lowercase canonical cmdlet (PowerShell is case-insensitive) keeps the verb-prefix reason" category="PsAlias-Parity"
+               subresult-reason-contains="(read-only verb: ForEach-)" subresult-tier="read_only" reason-not-contains="alias">
+      <description>foreach-object { $_.Name }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[foreach-object { $_.Name }]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="canonical Where-Object simplified syntax" category="PsAlias-Parity"
+               subresult-reason-contains="Where-Object (read-only verb: Where-)" subresult-tier="read_only" reason-not-contains="alias">
+      <description>Get-ChildItem | Where-Object Length -gt 0</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | Where-Object Length -gt 0]]></copilot-command>
+    </test-case>
+
+    <test-case expected="allow" reason="canonical bareword member allowlisted" category="PsAlias-Parity"
+               subresult-matched-pattern="foreach-member" subresult-tier="read_only">
+      <description>Get-ChildItem | ForEach-Object Name</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ForEach-Object Name]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="canonical bareword member NOT allowlisted (parity twin of % Line)" category="PsAlias-Parity"
+               reason-contains="foreach-member" subresult-reason-contains="not on allowlist: .Line()" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | ForEach-Object Line</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ForEach-Object Line]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="canonical bareword member Delete (parity twin of % Delete)" category="PsAlias-Parity"
+               reason-contains="foreach-member" subresult-reason-contains="not on allowlist: .Delete()" subresult-matched-pattern="foreach-member">
+      <description>Get-ChildItem | ForEach-Object Delete</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ForEach-Object Delete]]></copilot-command>
+    </test-case>
+
+    <test-case expected="ask" reason="canonical ForEach-Object body Remove-Item (parity twin of the % must-ask)" category="PsAlias-Parity"
+               reason-contains="Remove-Item (high)" subresult-tier="modifying">
+      <description>Get-ChildItem | ForEach-Object { Remove-Item $_.FullName }</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | ForEach-Object { Remove-Item $_.FullName }]]></copilot-command>
+    </test-case>
+
+  </category-group>
+</commands>

@@ -188,8 +188,11 @@ function Get-SinkHeadInfo {
     $toks = @(Get-ShellTokens -Text $Command)
     if ($toks.Count -eq 0) { return @{ Head = ''; Tokens = @() } }
     # A quoted wrapper string can arrive as ONE token ("'sudo bash -s'"): the
-    # head is its first whitespace-delimited word.
-    $head = "$($toks[0])" -split '\s+' | Select-Object -First 1
+    # head is its first whitespace-delimited word. Use the shared head boundary
+    # so tight alias forms ('%{$_}', '?{...}') are recognized as aliases too.
+    $headMatch = $script:HeadTokenRegex.Match("$($toks[0])")
+    if ($headMatch.Success) { $head = $headMatch.Groups[1].Value }
+    else { $head = "$($toks[0])" -split '\s+' | Select-Object -First 1 }
     $head = $head -replace '(?i)\\$', ''
     $head = $head -replace '(?i)\.(exe|bat|cmd)$', ''
     $head = $head -replace '^.*[\\/]', ''
@@ -1430,13 +1433,19 @@ function Resolve-Command {
 
     if ($null -eq $Ctx) { $Ctx = New-ResolveContext -IsRemote $IsRemote }
 
+    # Design 2026-12-20: keep the original text for SubResult.Command and for
+    # AST-based checks; only the tier-matching copy is canonicalized below.
+    $originalCommand = $Command
+    $resolveCommand = $Command
+    $aliasNote = ''
+
     # -------------------------------------------------
     # Helper: build the standard return object
     # -------------------------------------------------
     function New-ResolutionResult {
         param([string]$Decision, [string]$Reason, [string]$MatchedPattern, [string]$Risk, [string]$Tier = '', [switch]$OverrideLlm, [string]$Source = '')
         $obj = [PSCustomObject]@{
-            Command        = $Command
+            Command        = $originalCommand
             Decision       = $Decision
             Reason         = $Reason
             MatchedPattern = $MatchedPattern
@@ -1473,6 +1482,23 @@ function Resolve-Command {
     # onto the DOS_CMD config domain; without this alias every cmd /c command
     # would die at unknown_domain before the Step 0c unwrap could normalize it.
     if ($domainLower -eq 'dos') { $domainLower = 'dos_cmd' }
+
+    # Design 2026-12-20: canonicalize only a bare, unquoted PowerShell alias
+    # head. The original command remains available for result objects and AST
+    # matching; every later tier sees the canonical cmdlet name.
+    if ($domainLower -eq 'powershell') {
+        $aliasHeadMatch = $script:HeadTokenRegex.Match($resolveCommand)
+        if ($aliasHeadMatch.Success) {
+            $aliasHead = $aliasHeadMatch.Groups[1].Value
+            $aliasKey = $aliasHead.ToLowerInvariant()
+            if ($script:PsAliasCanonical.ContainsKey($aliasKey)) {
+                $aliasNote = " (alias $aliasHead)"
+                $resolveCommand = $script:PsAliasCanonical[$aliasKey] + $resolveCommand.Substring($aliasHeadMatch.Length)
+                $Command = $resolveCommand
+            }
+        }
+    }
+
     $domainKey = $null
     foreach ($key in $Config.commands.PSObject.Properties.Name) {
         if ($key.ToLowerInvariant() -eq $domainLower) {
@@ -1489,7 +1515,7 @@ function Resolve-Command {
     # reach the gate's wrapper peeling instead of dying at unknown_domain).
     # -------------------------------------------------
     if ($Ctx.HasStdinSource -or $Ctx.IsPipelineSink -or $null -ne $Ctx.StdinText) {
-        $gateResult = Invoke-StdinConsumerGate -Command $Command -DomainLower $domainLower -Ctx $Ctx -Config $Config
+        $gateResult = Invoke-StdinConsumerGate -Command $resolveCommand -DomainLower $domainLower -Ctx $Ctx -Config $Config
         if ($gateResult) { return $gateResult }
     }
 
@@ -1527,7 +1553,7 @@ function Resolve-Command {
     # unquoted "cmd /c echo hi" must unwrap here (Find-NestedCommands only handles
     # quoted inners).
     # -------------------------------------------------
-    if ($Command -match '^\s*cmd\s+/c\s+(.+)$') {
+    if ($resolveCommand -match '^\s*cmd\s+/c\s+(.+)$') {
         $innerCmd = $Matches[1].Trim()
         if ($innerCmd -match '^"(.+)"$') { $innerCmd = $Matches[1] }
         if ($innerCmd) {
@@ -1550,14 +1576,14 @@ function Resolve-Command {
     # Skipped for bare-word commands (2.5h marker territory) and when nothing
     # peeled, so plain commands keep their existing path unchanged.
     # -------------------------------------------------
-    if ($Command -match '\s' -and $domainLower -in @('linux', 'dos_cmd')) {
-        $wrapRes = Expand-CommandWrapper -Command $Command -Ctx $Ctx -Config $Config
+    if ($resolveCommand -match '\s' -and $domainLower -in @('linux', 'dos_cmd')) {
+        $wrapRes = Expand-CommandWrapper -Command $resolveCommand -Ctx $Ctx -Config $Config
         if ($wrapRes.Ask) {
             return New-ResolutionResult -Decision $wrapRes.Ask.Decision -Reason $wrapRes.Ask.Reason `
                 -MatchedPattern $wrapRes.Ask.MatchedPattern -Risk $wrapRes.Ask.Risk -Tier $wrapRes.Ask.Tier
         }
         $peeled = "$($wrapRes.CommandText)".Trim()
-        if ($peeled -and $peeled -ne $Command.Trim()) {
+        if ($peeled -and $peeled -ne $resolveCommand.Trim()) {
             $redetectedDomain = Get-CommandDomain -Command $peeled
             return Resolve-Command -Command $peeled -Domain $redetectedDomain -Config $Config -IsRemote $wrapRes.Ctx.IsRemote -Ctx $wrapRes.Ctx
         }
@@ -1569,9 +1595,9 @@ function Resolve-Command {
     #   "$creds = aws sts get-caller-identity" → "aws sts get-caller-identity"
     #   After stripping, re-detect domain and recurse.
     # -------------------------------------------------
-    if ($Command -match '^\s*\$[\w:]+\s*=\s*') {
-        $strippedCmd = $Command -replace '^\s*\$[\w:]+\s*=\s*', ''
-        if ($strippedCmd -and $strippedCmd -ne $Command) {
+    if ($resolveCommand -match '^\s*\$[\w:]+\s*=\s*') {
+        $strippedCmd = $resolveCommand -replace '^\s*\$[\w:]+\s*=\s*', ''
+        if ($strippedCmd -and $strippedCmd -ne $resolveCommand) {
             $redetectedDomain = Get-CommandDomain -Command $strippedCmd
             return Resolve-Command -Command $strippedCmd -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
         }
@@ -1582,8 +1608,8 @@ function Resolve-Command {
     #   "sudo cat /opt/a.txt" → "cat /opt/a.txt"
     #   "sudo -u root cat /opt/a.txt" → "cat /opt/a.txt"
     # -------------------------------------------------
-    if ($domainLower -in @('linux', 'dos_cmd') -and $Command -match '^\s*sudo\s') {
-        $stripped = $Command -replace '^\s*sudo\s+', ''
+    if ($domainLower -in @('linux', 'dos_cmd') -and $resolveCommand -match '^\s*sudo\s') {
+        $stripped = $resolveCommand -replace '^\s*sudo\s+', ''
         $tokens = @($stripped -split '\s+')
         $startIdx = 0
         $valueFlags = @('-u', '-g', '-p', '-c', '-h',
@@ -1621,8 +1647,8 @@ function Resolve-Command {
     #     → "aws ec2 describe-instances"
     #   In "strict" mode, current behavior is preserved (unknown flags → ask).
     # -------------------------------------------------
-    if ($domainLower -eq 'aws_cli' -and (Get-EffectiveStrictness -Config $Config -Domain $domainKey) -in @('normal','normal_override_llm') -and $Command -match '^aws\s') {
-        $awsTokens = @($Command.Trim() -split '\s+')
+    if ($domainLower -eq 'aws_cli' -and (Get-EffectiveStrictness -Config $Config -Domain $domainKey) -in @('normal','normal_override_llm') -and $resolveCommand -match '^aws\s') {
+        $awsTokens = @($resolveCommand.Trim() -split '\s+')
         $awsFiltered = [System.Collections.Generic.List[string]]::new()
         $i = 0
         while ($i -lt $awsTokens.Count) {
@@ -1655,7 +1681,7 @@ function Resolve-Command {
         # Guard: stripping must leave at least a service + operation (2+ tokens).
         # If it would leave bare "aws" (e.g., "aws --version"), keep the original
         # command so explicit read_only entries like "aws --version" can match.
-        if ($awsNormalized -ne $Command.Trim() -and ($awsNormalized -split '\s+').Count -ge 2) {
+        if ($awsNormalized -ne $resolveCommand.Trim() -and ($awsNormalized -split '\s+').Count -ge 2) {
             return Resolve-Command -Command $awsNormalized -Domain $Domain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
         }
     }
@@ -1665,7 +1691,7 @@ function Resolve-Command {
     # ORIGINAL form - after 0f's stripping it would look like a bare trusted
     # 'python'. Returns $null (fall through) for Mode none/script/stdin and for
     # non-python heads.
-    $pyInlineEarly = Invoke-PythonInlinePath -Command $Command -Config $Config
+    $pyInlineEarly = Invoke-PythonInlinePath -Command $resolveCommand -Config $Config
     if ($pyInlineEarly) { return $pyInlineEarly }
 
     # -------------------------------------------------
@@ -1675,7 +1701,7 @@ function Resolve-Command {
     #   Strips directory prefix, strips .exe/.com extensions,
     #   re-detects domain, and recurses.
     # -------------------------------------------------
-    $trimmedForPath = $Command.Trim()
+    $trimmedForPath = $resolveCommand.Trim()
 
     # Strip PowerShell call operator & (e.g., & "C:\tools\tool.exe" args)
     $trimmedForPath = $trimmedForPath -replace '^\s*&\s+', ''
@@ -1756,7 +1782,7 @@ function Resolve-Command {
 
     if ($isFullPath -and $programName) {
         $newCmd = if ($rest) { "$programName $rest" } else { $programName }
-        if ($newCmd -ne $Command.Trim()) {
+        if ($newCmd -ne $resolveCommand.Trim()) {
             $redetectedDomain = Get-CommandDomain -Command $newCmd
             return Resolve-Command -Command $newCmd -Domain $redetectedDomain -Config $Config -IsRemote $IsRemote -Ctx $Ctx
         }
@@ -2346,11 +2372,11 @@ function Resolve-Command {
         }
 
         if ($roPrefix.ContainsKey($verbPrefix)) {
-            return New-ResolutionResult -Decision "allow" -Reason "$cmdlet (read-only verb: $verbPrefix)" -MatchedPattern $verbPrefix -Risk "none" -Tier "read_only"
+            return New-ResolutionResult -Decision "allow" -Reason "$cmdlet$aliasNote (read-only verb: $verbPrefix)" -MatchedPattern $verbPrefix -Risk "none" -Tier "read_only"
         }
         if ($modPrefix.ContainsKey($verbPrefix)) {
             $risk = $modPrefix[$verbPrefix]
-            return New-ResolutionResult -Decision "ask" -Reason "$cmdlet (modifying verb: $verbPrefix)" -MatchedPattern $verbPrefix -Risk $risk -Tier "modifying"
+            return New-ResolutionResult -Decision "ask" -Reason "$cmdlet$aliasNote (modifying verb: $verbPrefix)" -MatchedPattern $verbPrefix -Risk $risk -Tier "modifying"
         }
 
         # Verb-Noun shape but no verb tier claimed it: the cmdlet presented

@@ -1,0 +1,77 @@
+{
+  "version": "1.0",
+  "description": "TEST FIXTURE for the PowerShell alias routing design (docs/superpowers/specs/2026-12-20/powershell-alias-routing-design.md). Proves that a bare '%' / '?' / 'foreach' / 'where' command head resolves through the frozen $script:PsAliasCanonical table, so '% { ... }' and '? { ... }' classify EXACTLY like ForEach-Object / Where-Object (same allow, same body checks, same F4 member gate).",
+
+  "global_modifying_strictness": "normal",
+
+  "trusted_pattern": [],
+  "untrusted_pattern": [],
+
+  "intercept_tool_name": [ "Bash", "run_in_terminal" ],
+  "tool_name_mapping": { "Bash": "tool_input.command", "run_in_terminal": "tool_input.command" },
+  "ignore_tool_name": [],
+
+  "safe_expressions": {
+    "description": "Minimal allowlists so read-only ForEach-Object bodies (property reads, allowlisted instance methods) certify. 'Line' and 'Length' are deliberately ABSENT from member_name_allowlist so the F4 member gate (and its alias forms) still ask.",
+    "member_name_allowlist": [ "Name", "FullName", "BaseName", "DirectoryName", "PSIsContainer", "Exists" ],
+    "dotnet_method_allowlist": [ "ToString", "ToUpper", "ToLower", "Substring", "Trim", "Contains", "StartsWith", "EndsWith", "Split", "Replace" ],
+    "denied_env_vars_regex": [ "^(?:PATH|PATHEXT|PSMODULEPATH)$" ]
+  },
+
+  "commands": {
+    "PowerShell": {
+      "modifying_strictness": "normal",
+      "description": "Verb tiers mirror the live config for the cmdlets this suite touches. ForEach-* lives in read_only_verbs (Step 2 verb path), NOT in an explicit read_only pattern, so the canonical head must reach Step 2 for the allow.",
+      "read_only_verbs": [ "Get-*", "Select-*", "Where-*", "Sort-*", "Measure-*", "Format-*", "ForEach-*", "Out-Null", "Out-String", "Out-Host", "Write-Host", "Write-Output" ],
+      "modifying_verbs": {
+        "high":   [ "Remove-*", "Stop-*", "Clear-*", "Disable-*", "Restart-*" ],
+        "medium": [ "Set-*", "New-*", "Copy-*", "Move-*", "Start-*", "Rename-*" ],
+        "low":    []
+      },
+      "read_only": [
+        { "name": "Get-ChildItem", "patterns": ["Get-ChildItem *", "gci *"], "description": "List directory contents" },
+        { "name": "Get-Content", "patterns": ["Get-Content *", "gc *"], "description": "Read file contents" },
+        { "name": "Select-String", "patterns": ["Select-String *"], "description": "Search text in files" },
+        { "name": "Invoke-Command", "patterns": ["Invoke-Command *", "icm *"], "description": "Run commands (inner commands are classified separately)" },
+        { "name": "pwsh", "patterns": ["pwsh(?:\\.exe)? *", "powershell(?:\\.exe)? *"], "description": "PowerShell wrapper (inner commands are classified separately)" }
+      ],
+      "strictness_gated": [
+        { "name": "Set-Content", "patterns": ["Set-Content *"], "risk": "low", "description": "Write file content" },
+        { "name": "Copy-Item", "patterns": ["Copy-Item *"], "risk": "low", "description": "Copy items" },
+        { "name": "New-Item", "patterns": ["New-Item *"], "risk": "low", "description": "Create items" }
+      ],
+      "modifying": [
+        { "name": "Remove-Item", "patterns": ["Remove-Item *", "Remove-Item", "rm *", "del *", "ri *"], "risk": "high", "description": "Delete files/directories" },
+        { "name": "Stop-Process", "patterns": ["Stop-Process *", "spps *"], "risk": "high", "description": "Stop processes" },
+        { "name": "Set-Alias", "patterns": ["^Set-Alias\\b.*", "^sal\\b.*", "^New-Alias\\b.*", "^nal\\b.*"], "risk": "high", "description": "Redefine command names" },
+        { "name": "Invoke-Expression", "patterns": ["^Invoke-Expression\\b.*", "^iex\\b.*"], "risk": "high", "description": "Run a string as code" }
+      ]
+    },
+
+    "Linux": {
+      "modifying_strictness": "normal",
+      "read_only": [
+        { "name": "ls", "patterns": ["ls *", "ls"], "description": "List directory contents" },
+        { "name": "cat", "patterns": ["cat *"], "description": "Print file contents" },
+        { "name": "echo", "patterns": ["echo *", "echo"], "description": "Print text" },
+        { "name": "git status", "patterns": ["^git status\\b"], "description": "Show working tree status" },
+        { "name": "bash", "patterns": ["^bash$"], "description": "Bare bash (script operands are gated separately)" }
+      ],
+      "modifying": [
+        { "name": "rm", "patterns": ["rm *"], "risk": "high", "description": "Remove files/directories" }
+      ]
+    },
+
+    "DOS_CMD": {
+      "modifying_strictness": "normal",
+      "read_only": [
+        { "name": "dir", "patterns": ["dir *"], "description": "List directory contents" },
+        { "name": "type", "patterns": ["type *"], "description": "Print file contents" },
+        { "name": "where", "patterns": ["where *"], "description": "Locate a program (where.exe); the 'where' PS alias routes here too and keeps allowing" }
+      ],
+      "modifying": [
+        { "name": "del", "patterns": ["del *"], "risk": "high", "description": "Delete files" }
+      ]
+    }
+  }
+}

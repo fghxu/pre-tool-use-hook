@@ -137,7 +137,15 @@ $extraSuites = @(
     # workspace_roots (2026-10-21): VS Code multi-root workspace folders are
     # treated exactly like the CWD by the path policy (opt-in, Copilot only).
     # Self-contained runner (fixture configs + a fake workspaceStorage tree).
-    @{ Name = 'workspace-roots';        File = (Join-Path $repoRoot 'test\config\workspace-roots\Run-Tests.ps1'); Args = @() }
+    @{ Name = 'workspace-roots';        File = (Join-Path $repoRoot 'test\config\workspace-roots\Run-Tests.ps1'); Args = @() },
+    # ps-alias (2026-12-20): a bare '%' / '?' / 'foreach' / 'where' command head
+    # resolves through the frozen alias table, so '% { ... }' / '? { ... }'
+    # classify exactly like ForEach-Object / Where-Object (no more false
+    # "unknown command: % ..." asks). Unit pre-flights (table frozen, '?'
+    # PowerShell-only routing, SubResult.Command text kept, 5.1/7 table parity)
+    # + the XML suite under powershell.exe 5.1 AND pwsh 7.
+    # Design: docs/superpowers/specs/2026-12-20/powershell-alias-routing-design.md
+    @{ Name = 'ps-alias';              File = (Join-Path $repoRoot 'test\config\ps-alias\Run-Tests.ps1'); Args = @() }
 )
 if ($Filter) {
     $extraSuites = @($extraSuites | Where-Object { $_.Name -like "*$Filter*" })

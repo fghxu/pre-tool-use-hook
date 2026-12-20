@@ -39,7 +39,7 @@ The prehook log `2026-12-20.copilot.log` has **45 entries asked** only because o
   - `Get-ChildItem | % { $_.Name }`
   - `Get-ChildItem | % -Process { $_.Name }`
   - `1..3 | % { $_ * 2 }`
-  - `$1 | % { $_.Length }`
+  - `$l | % { $_.Length }`
   - `Select-String -Path a.txt -Pattern x | % { "$($_.LineNumber): $($_.Line)" }`
   - `@(Get-ChildItem | ? { $_.Length -gt 0 }).Count`
   - `Get-ChildItem | ? Length -gt 0`
@@ -57,3 +57,5 @@ The prehook log `2026-12-20.copilot.log` has **45 entries asked** only because o
   - `$x = 7 % 2` and `"{0:P1}" -f 0.5` must keep their current decisions.
   - `bash %1` -> ask.
   - Reasons for `ForEach-Object` / `Where-Object` must be unchanged.
+
+Suite: `test/config/ps-alias/` - `config.json` (fixture), `test-cases.xml` (149 cases in 9 categories: Allow / Tight / Complex / Ask-Body / Ask-Member / Ask-Sink / NoNormalize / NonInterference / Parity), `Run-Tests.ps1` (11 unit pre-flights incl. `?` head-token routing, SubResult.Command text kept, 5.1/7 table parity, then the XML under both runtimes). Registered in `src/Run-AllTests.ps1` as `ps-alias`. Reason contract pinned there: `ForEach-Object (alias %) (read-only verb: ForEach-)`, `Where-Object (alias ?) (read-only verb: Where-)`.

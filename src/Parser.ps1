@@ -130,7 +130,7 @@ $script:PsAliasCanonical = @{
 # shadows the Linux runit 'sv' tool -> ask).
 $script:PowerShellOnlyAliases = @(
     'iex','icm','sal','nal','ipmo','saps','spps','sasv','spsv','rv',
-    'sv','nv','clv','irm','iwr','etsn','nsn','%'
+    'sv','nv','clv','irm','iwr','etsn','nsn','%','?'
 )
 
 # Test-IsPowerShellCmdletName: is a head token a PowerShell cmdlet name?
@@ -211,7 +211,7 @@ $script:AstProofPrefilter = @("@'", '@"', '@{', '::', '[', '$', '(', '|', ';', '
 
 # Leading command token (design 5.1 Step 1). Stops at end-of-string, whitespace,
 # ( { ' " ; or | so 'Write-Host("x")' yields head 'Write-Host'.
-$script:HeadTokenRegex = [regex]::new('^([A-Za-z][\w-]*|%)(?=$|[\s\(\{''";|])', 'Compiled')
+$script:HeadTokenRegex = [regex]::new('^([A-Za-z][\w-]*|%|\?)(?=$|[\s\(\{''";|])', 'Compiled')
 
 # Memory-scope assignment strip (design 5.1 Step 0). ANCHORED: the LHS of an
 # assignment is not a command, so the RHS decides the domain. Provider-drive
