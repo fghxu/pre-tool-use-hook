@@ -1115,6 +1115,28 @@ function Resolve-Command {
         if ($gateResult) { return $gateResult }
     }
 
+    # v6 Slice 2 (design 4.2.3): the fixture 5-section topology retires the
+    # Docker/Kubernetes/Terraform domain keys (their tiers fold into CLI_Tools).
+    # When Get-CommandDomain returns one of those legacy tags but the config has
+    # no such section, remap onto the linux family so the CLI_Tools tiers, the
+    # Step 7 parameter lookup and the Step 3 unregistered wording all apply.
+    # Live configs DO have the sections, so live behavior is unchanged.
+    if (-not $domainKey -and $domainLower -in @('docker', 'kubernetes', 'terraform')) {
+        $hasCliTools = $false
+        foreach ($k2 in $Config.commands.PSObject.Properties.Name) {
+            if ($k2.ToLowerInvariant() -eq 'cli_tools') { $hasCliTools = $true; break }
+        }
+        if ($hasCliTools) {
+            $domainLower = 'linux'
+            foreach ($key in $Config.commands.PSObject.Properties.Name) {
+                if ($key.ToLowerInvariant() -eq 'linux') {
+                    $domainKey = $key
+                    break
+                }
+            }
+        }
+    }
+
     if (-not $domainKey) {
         return New-ResolutionResult -Decision "ask" -Reason "unknown domain: $Domain" -MatchedPattern $null -Risk "unknown" -Tier "unknown_domain"
     }
@@ -1566,7 +1588,14 @@ function Resolve-Command {
         $entry = $null
         $asPowerShell = $false
         $entryDomainKey = $domainKey
-        if ($paramLookup -and $paramLookup.ContainsKey($ftLower)) {
+        # v6 M5 precedence: for the linux family, CLI_Tools.parameter_commands
+        # wins over Linux.parameter_commands; the PowerShell alias fallback
+        # stays last everywhere.
+        if ($domainLower -eq 'linux' -and $cliLookup -and $cliLookup.ContainsKey($ftLower)) {
+            $entry = $cliLookup[$ftLower]
+            $entryDomainKey = 'CLI_Tools'
+        }
+        elseif ($paramLookup -and $paramLookup.ContainsKey($ftLower)) {
             $entry = $paramLookup[$ftLower]
         }
         elseif ($psLookup -and $psLookup.ContainsKey($ftLower)) {
@@ -1798,33 +1827,44 @@ function Resolve-Command {
     }
 
     # -------------------------------------------------
-    # Step 1a: Check explicit read_only entries
+    # Step 1 (v6 M5): explicit tier entries, tier-first across sections.
+    # For the linux family the CLI_Tools section participates alongside Linux:
+    #   read_only (CLI_Tools, Linux) -> strictness_gated (CLI_Tools, Linux)
+    #   -> modifying (CLI_Tools, Linux)
+    # so a read_only hit in either section always beats a modifying hit in the
+    # other. Other domains scan only their own section (unchanged behavior).
     # -------------------------------------------------
-    $hasReadOnly = Get-Member -InputObject $domainConfig -Name 'read_only' -MemberType NoteProperty -ErrorAction SilentlyContinue
-    if ($hasReadOnly) {
-        foreach ($entry in $domainConfig.read_only) {
-            if (Get-Member -InputObject $entry -Name '_compiledPatterns' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
-                foreach ($regex in $entry._compiledPatterns) {
-                    if ($regex.IsMatch($Command)) {
-                        return New-ResolutionResult -Decision "allow" -Reason "$($entry.name) (read-only)" -MatchedPattern $entry.name -Risk "none" -Tier "read_only"
-                    }
-                }
+    $tierSections = @(@{ Key = $domainKey; Cfg = $domainConfig })
+    if ($domainLower -eq 'linux') {
+        $cliToolsKey = $null
+        foreach ($key in $Config.commands.PSObject.Properties.Name) {
+            if ($key.ToLowerInvariant() -eq 'cli_tools') {
+                $cliToolsKey = $key
+                break
             }
+        }
+        if ($cliToolsKey) {
+            $tierSections = @(
+                @{ Key = $cliToolsKey; Cfg = $Config.commands.$cliToolsKey },
+                @{ Key = $domainKey; Cfg = $domainConfig }
+            )
         }
     }
 
-    # -------------------------------------------------
-    # Step 1a.5: Check strictness_gated entries
-    #   Middle tier: allow in normal/loose, ask when the EFFECTIVE
-    #   strictness for this domain is strict (Get-EffectiveStrictness).
-    # -------------------------------------------------
-    $hasGated = Get-Member -InputObject $domainConfig -Name 'strictness_gated' -MemberType NoteProperty -ErrorAction SilentlyContinue
-    if ($hasGated) {
-        foreach ($entry in $domainConfig.strictness_gated) {
-            if (Get-Member -InputObject $entry -Name '_compiledPatterns' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+    foreach ($tier in @('read_only', 'strictness_gated', 'modifying')) {
+        foreach ($sec in $tierSections) {
+            $secCfg = $sec.Cfg
+            $hasTier = Get-Member -InputObject $secCfg -Name $tier -MemberType NoteProperty -ErrorAction SilentlyContinue
+            if (-not $hasTier) { continue }
+            foreach ($entry in $secCfg.$tier) {
+                if (-not (Get-Member -InputObject $entry -Name '_compiledPatterns' -MemberType NoteProperty -ErrorAction SilentlyContinue)) { continue }
                 foreach ($regex in $entry._compiledPatterns) {
-                    if ($regex.IsMatch($Command)) {
-                        $effective = Get-EffectiveStrictness -Config $Config -Domain $domainKey
+                    if (-not $regex.IsMatch($Command)) { continue }
+                    if ($tier -eq 'read_only') {
+                        return New-ResolutionResult -Decision "allow" -Reason "$($entry.name) (read-only)" -MatchedPattern $entry.name -Risk "none" -Tier "read_only"
+                    }
+                    if ($tier -eq 'strictness_gated') {
+                        $effective = Get-EffectiveStrictness -Config $Config -Domain $sec.Key
                         if ($effective -eq 'strict') {
                             $risk = "unknown"
                             if (Get-Member -InputObject $entry -Name 'risk' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
@@ -1834,26 +1874,12 @@ function Resolve-Command {
                         }
                         return New-ResolutionResult -Decision "allow" -Reason "$($entry.name) (strictness-gated)" -MatchedPattern $entry.name -Risk "none" -Tier "strictness_gated" -OverrideLlm:($effective -eq 'normal_override_llm')
                     }
-                }
-            }
-        }
-    }
-
-    # -------------------------------------------------
-    # Step 1b: Check explicit modifying entries
-    # -------------------------------------------------
-    $hasModifying = Get-Member -InputObject $domainConfig -Name 'modifying' -MemberType NoteProperty -ErrorAction SilentlyContinue
-    if ($hasModifying) {
-        foreach ($entry in $domainConfig.modifying) {
-            if (Get-Member -InputObject $entry -Name '_compiledPatterns' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
-                foreach ($regex in $entry._compiledPatterns) {
-                    if ($regex.IsMatch($Command)) {
-                        $risk = "unknown"
-                        if (Get-Member -InputObject $entry -Name 'risk' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
-                            $risk = $entry.risk
-                        }
-                        return New-ResolutionResult -Decision "ask" -Reason "$($entry.name)" -MatchedPattern $entry.name -Risk $risk -Tier "modifying"
+                    # modifying
+                    $risk = "unknown"
+                    if (Get-Member -InputObject $entry -Name 'risk' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                        $risk = $entry.risk
                     }
+                    return New-ResolutionResult -Decision "ask" -Reason "$($entry.name)" -MatchedPattern $entry.name -Risk $risk -Tier "modifying"
                 }
             }
         }
@@ -2357,7 +2383,14 @@ function Resolve-Command {
     # NOTE: 'git' was trimmed from this list (2026-09-16 rework) — git now
     # classifies via Linux.parameter_commands.git and produces its own
     # equivalent unregistered-subcommand message in Evaluate-ParameterRules.
-    if ($domainLower -in @('docker', 'kubernetes', 'terraform') -and
+    # v6 Slice 2 (design 4.2.3): with Docker/Kubernetes/Terraform folded into
+    # CLI_Tools, those heads can route to 'linux' (e.g. 'k frobnicate', or any
+    # fixture without the legacy sections). Keep the tool-specific wording for
+    # the folded tool heads regardless of which domain tag they landed on.
+    $foldedToolHeads = @('docker', 'docker-compose', 'kubectl', 'k', 'helm', 'terraform')
+    $step3Head = (($Command.Trim() -split '\s+')[0]).ToLowerInvariant()
+    if (($domainLower -in @('docker', 'kubernetes', 'terraform') -or
+         ($domainLower -eq 'linux' -and $step3Head -in $foldedToolHeads)) -and
         $Command -match '^\s*([a-zA-Z][\w-]*)\s+(?:-\S+\s+){0,3}([^\s-][\w-]*)') {
         $toolName = $Matches[1]
         $subName = $Matches[2]
@@ -2578,132 +2611,345 @@ function Get-ShellParameterMap {
         [string]$Command,
         $Entry
     )
-    # Value-taking flag names (lowercased) come from the entry's 'values' rules.
+    # Legacy lowercase value-taking flag names (match='values' rules). Kept for
+    # the flag-only-entry unrecognized-value path in Evaluate-ParameterRules.
     $valueTaking = @{}
+    # v6 Slice 2 (spec 2.3): position-aware value-taking sets.
+    #   globalValueTaking = entry global_value_flags + rules with position='global'
+    #     and match values/regex_outside. They consume a SEPARATE value token ONLY
+    #     while no positional token has been seen yet and before '--' (so a
+    #     post-subcommand -c is never mistaken for the global config flag).
+    #   subValueTaking = non-global rules with match values/regex_outside; active
+    #     everywhere before '--' (same scope as the legacy $valueTaking).
+    #   match='regex' rules do NOT consume separate values (git --exec-path is
+    #     optional-valued: `git --exec-path log` must still see log as subcommand).
+    $globalValueTaking = @{}
+    $subValueTaking = @{}
+    $recognized = @{}
+    $hasSubcommandRules = $false
     foreach ($rule in $Entry.rules) {
-        if ($rule.match -eq 'values') {
-            $names = @($rule.param)
-            if ($names -is [string]) { $names = @($names) }
-            foreach ($n in $names) { $valueTaking[$n.ToLowerInvariant()] = $true }
+        if (Get-Member -InputObject $rule -Name 'subcommand' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+            $hasSubcommandRules = $true
         }
+        $names = @($rule.param)
+        if ($names -is [string]) { $names = @($names) }
+        foreach ($n in $names) { $recognized["$n".ToLowerInvariant()] = $true }
+        $m = "$($rule.match)"
+        if ($m -eq 'values') {
+            foreach ($n in $names) { $valueTaking["$n".ToLowerInvariant()] = $true }
+        }
+        if ($m -eq 'values' -or $m -eq 'regex_outside') {
+            $rpos = ''
+            if (Get-Member -InputObject $rule -Name 'position' -MemberType NoteProperty -ErrorAction SilentlyContinue) { $rpos = "$($rule.position)" }
+            if ($rpos -eq 'global') {
+                foreach ($n in $names) { $globalValueTaking["$n".ToLowerInvariant()] = $true }
+            }
+            else {
+                foreach ($n in $names) { $subValueTaking["$n".ToLowerInvariant()] = $true }
+            }
+        }
+    }
+    if ((Get-Member -InputObject $Entry -Name 'global_value_flags' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and $Entry.global_value_flags) {
+        foreach ($g in $Entry.global_value_flags) { $globalValueTaking["$g".ToLowerInvariant()] = $true }
     }
 
     $tokens = Get-ShellTokens -Text $Command
     $map = @{}
     if ($tokens.Count -lt 2) { return $map }   # only program token (or none)
 
-    # --- Subcommand / positionals capture (2026-09-16 subcommand framework) ---
-    # Opt-in: runs ONLY for entries that declare at least one 'subcommand' rule,
-    # so curl/python (flag-only entries) keep byte-identical behavior. This is a
-    # SEPARATE walk that precedes the flag-map loop below (which is unchanged).
-    #   - dash-tokens (-x / --x) are skipped as flags;
-    #   - a dash-token in global_value_flags ALSO consumes its next token (the
-    #     value) unconditionally — this is what makes `git -C /path status` work;
-    #   - the first non-dash token is the subcommand, and ALL remaining positional
-    #     tokens are collected into the reserved '_positionals' list.
-    # Exact-token equality (case-insensitive): --git-dir=C:\x does NOT equal
-    # --git-dir, so =-attached values are boolean and their glued value can never
-    # be mistaken for a subcommand. Undeclared flags are boolean (no value eaten).
-    $hasSubcommandRules = $false
-    foreach ($rule in $Entry.rules) {
-        if (Get-Member -InputObject $rule -Name 'subcommand' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
-            $hasSubcommandRules = $true; break
+    # --- Single unified walk (v6 Slice 2) --------------------------------------
+    # Collects, in one pass:
+    #   - the legacy lowercase flag map (unchanged semantics for old consumers);
+    #   - '_positionals' (subcommand + later positionals) for subcommand rules;
+    #   - per-occurrence flag records in BOTH original and lower case, split into
+    #     all-occurrence and pre-positional ("global") views, each with the list
+    #     of collected values ($null = flag seen with no value). These power
+    #     position='global', case_sensitive_param, match=regex/regex_outside.
+    # Dash normalization: leading Unicode dashes (U+2010..U+2015, U+2212) become
+    # ASCII '-' so `git grep -O vim` is still detected.
+    # '--' terminates flag scanning: every later token is positional.
+    $positionals = New-Object System.Collections.Generic.List[string]
+    $sawFlag = $false
+    $sawDoubleDash = $false
+    $seenPositional = $false
+    $flagsLower = New-Object System.Collections.Generic.List[string]
+    $flagsOrig = New-Object System.Collections.Generic.List[string]
+    $globalFlagsLower = New-Object System.Collections.Generic.List[string]
+    $globalFlagsOrig = New-Object System.Collections.Generic.List[string]
+    $valuesLower = @{}
+    $valuesOrig = @{}
+    $globalValuesLower = @{}
+    $globalValuesOrig = @{}
+
+    $record = {
+        param($nameOrig, $value, $isGlobalOcc)
+        $nl = "$nameOrig".ToLowerInvariant()
+        $flagsLower.Add($nl) | Out-Null
+        $flagsOrig.Add("$nameOrig") | Out-Null
+        if (-not $valuesLower.ContainsKey($nl)) { $valuesLower[$nl] = New-Object System.Collections.Generic.List[object] }
+        $valuesLower[$nl].Add($value) | Out-Null
+        if (-not $valuesOrig.ContainsKey("$nameOrig")) { $valuesOrig["$nameOrig"] = New-Object System.Collections.Generic.List[object] }
+        $valuesOrig["$nameOrig"].Add($value) | Out-Null
+        if ($isGlobalOcc) {
+            $globalFlagsLower.Add($nl) | Out-Null
+            $globalFlagsOrig.Add("$nameOrig") | Out-Null
+            if (-not $globalValuesLower.ContainsKey($nl)) { $globalValuesLower[$nl] = New-Object System.Collections.Generic.List[object] }
+            $globalValuesLower[$nl].Add($value) | Out-Null
+            if (-not $globalValuesOrig.ContainsKey("$nameOrig")) { $globalValuesOrig["$nameOrig"] = New-Object System.Collections.Generic.List[object] }
+            $globalValuesOrig["$nameOrig"].Add($value) | Out-Null
         }
     }
-    if ($hasSubcommandRules) {
-        $gvf = @{}
-        if ((Get-Member -InputObject $Entry -Name 'global_value_flags' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and $Entry.global_value_flags) {
-            foreach ($g in $Entry.global_value_flags) { $gvf["$g".ToLowerInvariant()] = $true }
+
+    for ($i = 1; $i -lt $tokens.Count; $i++) {
+        $raw = "$($tokens[$i])"
+        $tok = $raw
+        if ($tok -match '^[\u2010-\u2015\u2212]') {
+            $tok = ($tok -replace '[\u2010-\u2015\u2212]', '-')
         }
-        $positionals = New-Object System.Collections.Generic.List[string]
-        $sawFlag = $false
-        for ($i = 1; $i -lt $tokens.Count; $i++) {
-            $tok = $tokens[$i]
-            if ($tok.StartsWith('-')) {
-                $sawFlag = $true
-                if ($gvf.ContainsKey($tok.ToLowerInvariant()) -and ($i + 1) -lt $tokens.Count) {
-                    $i++   # consume the value token of a declared global value-flag
-                }
-                continue
+        $lower = $tok.ToLowerInvariant()
+
+        if ($sawDoubleDash) {
+            $positionals.Add($tok)
+            continue
+        }
+        if ($tok -eq '--') {
+            $sawFlag = $true
+            $sawDoubleDash = $true
+            continue
+        }
+
+        if ($lower -match '^--') {
+            # long flag: --name=value | --name value | --name (boolean)
+            $sawFlag = $true
+            $isGlobalOcc = (-not $seenPositional)
+            if ($lower -match '^(--[^=]+)=(.*)$') {
+                $map[$matches[1].ToLowerInvariant()] = $matches[2]
+                $origPair = [regex]::Match($tok, '^(--[^=]+)=(.*)$')
+                & $record $origPair.Groups[1].Value $origPair.Groups[2].Value $isGlobalOcc
             }
+            else {
+                $name = $lower
+                $active = $subValueTaking.ContainsKey($name) -or ($isGlobalOcc -and $globalValueTaking.ContainsKey($name))
+                if ($active -and ($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
+                    $map[$name] = $tokens[$i + 1]
+                    & $record $tok $tokens[$i + 1] $isGlobalOcc
+                    $i++
+                }
+                else {
+                    $map[$name] = $null
+                    & $record $tok $null $isGlobalOcc
+                }
+            }
+        }
+        elseif ($lower -match '^/[^/]') {
+            # DOS-style: /name:value | /name value | /name (boolean)
+            $sawFlag = $true
+            $isGlobalOcc = (-not $seenPositional)
+            if ($lower -match '^(/[^=:]+)[:=](.*)$') {
+                $map[$matches[1].ToLowerInvariant()] = $matches[2]
+                $origPair = [regex]::Match($tok, '^(/[^=:]+)[:=](.*)$')
+                & $record $origPair.Groups[1].Value $origPair.Groups[2].Value $isGlobalOcc
+            }
+            else {
+                $name = $lower
+                $active = $subValueTaking.ContainsKey($name) -or ($isGlobalOcc -and $globalValueTaking.ContainsKey($name))
+                if ($active -and ($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
+                    $map[$name] = $tokens[$i + 1]
+                    & $record $tok $tokens[$i + 1] $isGlobalOcc
+                    $i++
+                }
+                else {
+                    $map[$name] = $null
+                    & $record $tok $null $isGlobalOcc
+                }
+            }
+        }
+        elseif ($lower -match '^-[^-]') {
+            # short flag or cluster: -x, -xVALUE, -x value, -x=value, -abc
+            $sawFlag = $true
+            $isGlobalOcc = (-not $seenPositional)
+            $rest = $tok.Substring(1)
+            for ($j = 0; $j -lt $rest.Length; $j++) {
+                $shortOrig = ('-' + $rest[$j])
+                $shortLower = $shortOrig.ToLowerInvariant()
+                $active = $subValueTaking.ContainsKey($shortLower) -or ($isGlobalOcc -and $globalValueTaking.ContainsKey($shortLower))
+                if ($active) {
+                    $remainder = $rest.Substring($j + 1)
+                    if ($remainder -match '^=(.*)$') { $remainder = $matches[1] }
+                    if ($remainder.Length -gt 0) {
+                        $map[$shortLower] = $remainder
+                        & $record $shortOrig $remainder $isGlobalOcc
+                    }
+                    elseif (($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
+                        $map[$shortLower] = $tokens[$i + 1]
+                        & $record $shortOrig $tokens[$i + 1] $isGlobalOcc
+                        $i++
+                    }
+                    else {
+                        $map[$shortLower] = $null
+                        & $record $shortOrig $null $isGlobalOcc
+                    }
+                    break   # remainder of cluster consumed as this flag's value
+                }
+                else {
+                    $map[$shortLower] = $null   # boolean short flag; keep scanning cluster
+                    & $record $shortOrig $null $isGlobalOcc
+                }
+            }
+        }
+        else {
+            if (-not $seenPositional) { $seenPositional = $true }
             $positionals.Add($tok)   # subcommand (first) + all later positionals
         }
+    }
+
+    if ($hasSubcommandRules) {
         $map['_positionals'] = @($positionals.ToArray())
         # Distinguishes truly-bare (no flags, no subcommand => usage/allow) from
         # flags-without-subcommand (e.g. `git --online -3` => fail-closed ask).
         $map['_hadFlags'] = $sawFlag
     }
-
-    for ($i = 1; $i -lt $tokens.Count; $i++) {
-        $tok = $tokens[$i]
-        $lower = $tok.ToLowerInvariant()
-
-        if ($lower -match '^--') {
-            # long flag: --name=value | --name value | --name (boolean)
-            if ($lower -match '^(--[^=]+)=(.*)$') {
-                $map[$matches[1].ToLowerInvariant()] = $matches[2]
-            }
-            else {
-                $name = $lower
-                if ($valueTaking.ContainsKey($name) -and ($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
-                    $map[$name] = $tokens[$i + 1]; $i++
-                }
-                else { $map[$name] = $null }
-            }
-        }
-        elseif ($lower -match '^/[^/]') {
-            # DOS-style: /name:value | /name value | /name (boolean)
-            if ($lower -match '^(/[^=:]+)[:=](.*)$') {
-                $map[$matches[1].ToLowerInvariant()] = $matches[2]
-            }
-            else {
-                $name = $lower
-                if ($valueTaking.ContainsKey($name) -and ($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
-                    $map[$name] = $tokens[$i + 1]; $i++
-                }
-                else { $map[$name] = $null }
-            }
-        }
-        elseif ($lower -match '^-[^-]') {
-            # short flag or cluster: -x, -xVALUE, -x value, -x=value, -abc
-            $rest = $tok.Substring(1)
-            for ($j = 0; $j -lt $rest.Length; $j++) {
-                $shortLower = ('-' + $rest[$j]).ToLowerInvariant()
-                if ($valueTaking.ContainsKey($shortLower)) {
-                    $remainder = $rest.Substring($j + 1)
-                    if ($remainder -match '^=(.*)$') { $remainder = $matches[1] }
-                    if ($remainder.Length -gt 0) {
-                        $map[$shortLower] = $remainder
-                    }
-                    elseif (($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
-                        $map[$shortLower] = $tokens[$i + 1]; $i++
-                    }
-                    else { $map[$shortLower] = $null }
-                    break   # remainder of cluster consumed as this flag's value
-                }
-                else {
-                    $map[$shortLower] = $null   # boolean short flag; keep scanning cluster
-                }
-            }
-        }
-        # else: positional argument -> ignored
-    }
+    $map['_flagsLower'] = $flagsLower
+    $map['_flagsOrig'] = $flagsOrig
+    $map['_globalFlagsLower'] = $globalFlagsLower
+    $map['_globalFlagsOrig'] = $globalFlagsOrig
+    $map['_valuesLower'] = $valuesLower
+    $map['_valuesOrig'] = $valuesOrig
+    $map['_globalValuesLower'] = $globalValuesLower
+    $map['_globalValuesOrig'] = $globalValuesOrig
+    $map['_recognizedFlags'] = $recognized
     return $map
 }
 
 function Test-ParamRule {
+    # v6 Slice 2 (spec 2.3): supports match present|values|regex|regex_outside,
+    # position=global (pre-subcommand occurrences only) and case_sensitive_param
+    # (flag names and values compared with original case). Legacy 'present' and
+    # 'values' keep their lowercase, last-write-wins semantics via the lowercase
+    # legacy map keys.
     param($Rule, $ParamMap)
     $names = @($Rule.param)
     if ($names -is [string]) { $names = @($names) }
+
+    # AST-built maps (PowerShell domain) carry only lowercase param keys and no
+    # per-occurrence records -> keep the original lowercase lookup verbatim.
+    if (-not $ParamMap.ContainsKey('_flagsLower')) {
+        foreach ($nm in $names) {
+            $key = "$nm".ToLowerInvariant()
+            if ($ParamMap.ContainsKey($key)) {
+                if ($Rule.match -eq 'present') { return $true }
+                $val = $ParamMap[$key]
+                if ($null -ne $val) {
+                    $valLower = "$val".ToLowerInvariant()
+                    foreach ($v in $Rule.values) {
+                        if ("$v".ToLowerInvariant() -eq $valLower) { return $true }
+                    }
+                }
+            }
+        }
+        return $false
+    }
+
+    $matchKind = "$($Rule.match)"
+    $isGlobal = $false
+    if (Get-Member -InputObject $Rule -Name 'position' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        $isGlobal = ("$($Rule.position)" -eq 'global')
+    }
+    $caseSensitive = $false
+    if (Get-Member -InputObject $Rule -Name 'case_sensitive_param' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        $caseSensitive = [bool]$Rule.case_sensitive_param
+    }
+
+    # Occurrence views: global rules see only pre-positional occurrences.
+    if ($isGlobal) {
+        $flagList = @($ParamMap['_globalFlagsLower'])
+        $flagListOrig = @($ParamMap['_globalFlagsOrig'])
+        $valMap = $ParamMap['_globalValuesLower']
+        $valMapOrig = $ParamMap['_globalValuesOrig']
+    }
+    else {
+        $flagList = @($ParamMap['_flagsLower'])
+        $flagListOrig = @($ParamMap['_flagsOrig'])
+        $valMap = $ParamMap['_valuesLower']
+        $valMapOrig = $ParamMap['_valuesOrig']
+    }
+
+    $regexes = @()
+    if ($matchKind -eq 'regex' -or $matchKind -eq 'regex_outside') {
+        if (Get-Member -InputObject $Rule -Name '_compiledRegexes' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+            $regexes = @($Rule._compiledRegexes)
+        }
+    }
+
     foreach ($nm in $names) {
-        $key = $nm.ToLowerInvariant()
-        if ($ParamMap.ContainsKey($key)) {
-            if ($Rule.match -eq 'present') { return $true }
-            $val = $ParamMap[$key]
-            if ($null -ne $val) {
-                $valLower = "$val".ToLowerInvariant()
-                foreach ($v in $Rule.values) {
-                    if ("$v".ToLowerInvariant() -eq $valLower) { return $true }
+        $key = "$nm".ToLowerInvariant()
+        $present = $false
+        $values = New-Object System.Collections.Generic.List[object]
+        if ($caseSensitive) {
+            for ($k = 0; $k -lt $flagListOrig.Count; $k++) {
+                if ($flagListOrig[$k] -ceq "$nm") { $present = $true }
+            }
+            if ($present -and $valMapOrig -and $valMapOrig.ContainsKey("$nm")) {
+                # NB: do not wrap in @() - PowerShell 7 throws "Argument types do
+                # not match" when enumerating a List[object] holding only $null.
+                foreach ($v in $valMapOrig["$nm"]) { $values.Add($v) | Out-Null }
+            }
+        }
+        else {
+            if ($flagList -contains $key) { $present = $true }
+            if ($present -and $valMap -and $valMap.ContainsKey($key)) {
+                foreach ($v in $valMap[$key]) { $values.Add($v) | Out-Null }
+            }
+        }
+        if (-not $present) { continue }
+
+        switch ($matchKind) {
+            'present' { return $true }
+            'values' {
+                foreach ($val in $values) {
+                    if ($null -eq $val) { continue }
+                    if ($caseSensitive) {
+                        foreach ($v in $Rule.values) { if ("$v" -ceq "$val") { return $true } }
+                    }
+                    else {
+                        $valLower = "$val".ToLowerInvariant()
+                        foreach ($v in $Rule.values) { if ("$v".ToLowerInvariant() -eq $valLower) { return $true } }
+                    }
+                }
+            }
+            'regex' {
+                # Any collected value matching ANY regex fires the rule. A flag
+                # present with no value never fires (bare `git --exec-path`).
+                foreach ($val in $values) {
+                    if ($null -eq $val) { continue }
+                    foreach ($rx in $regexes) {
+                        if ($rx.IsMatch("$val")) { return $true }
+                    }
+                }
+            }
+            'regex_outside' {
+                # Fail-closed allowlist: fires when the flag carries no value, or
+                # when ANY collected value fails ALL allowlist regexes.
+                if ($values.Count -eq 0) { return $true }
+                $anyNull = $false
+                foreach ($val in $values) {
+                    if ($null -eq $val) { $anyNull = $true; continue }
+                    $ok = $false
+                    foreach ($rx in $regexes) {
+                        if ($rx.IsMatch("$val")) { $ok = $true; break }
+                    }
+                    if (-not $ok) { return $true }
+                }
+                if ($anyNull) { return $true }
+            }
+            default {
+                # Legacy 'values'-style fallback for configs without explicit match.
+                foreach ($val in $values) {
+                    if ($null -eq $val) { continue }
+                    $valLower = "$val".ToLowerInvariant()
+                    foreach ($v in $Rule.values) {
+                        if ("$v".ToLowerInvariant() -eq $valLower) { return $true }
+                    }
                 }
             }
         }
@@ -2833,9 +3079,25 @@ function Evaluate-ParameterRules {
                     Reason = "$DisplayName (no subcommand: usage)"; MatchedPattern = $DisplayName; Risk = 'none'; Tier = 'read_only'
                 }
             }
-            # Flags present but no recognized subcommand and no rule matched =>
-            # cannot positively classify as safe (e.g. `git --online -3` is an
-            # invalid command) => fail closed.
+            # Flags present, no subcommand, no rule matched. If EVERY flag token
+            # is a rule-declared parameter, this is a known usage form (e.g. bare
+            # `git --exec-path`) => read_only allow. Unknown flag tokens (e.g.
+            # `git --online -3`) stay fail-closed.
+            $recognizedSet = $ParamMap['_recognizedFlags']
+            $allKnown = ($recognizedSet -and @($recognizedSet.Keys).Count -gt 0)
+            if ($allKnown) {
+                foreach ($fl in @($ParamMap['_flagsLower'])) {
+                    if (-not $recognizedSet.Contains($fl)) { $allKnown = $false; break }
+                }
+            }
+            if ($allKnown) {
+                return [PSCustomObject]@{
+                    Command = $Command; Decision = 'allow'
+                    Reason = "$DisplayName (no subcommand: usage)"; MatchedPattern = $DisplayName; Risk = 'none'; Tier = 'read_only'
+                }
+            }
+            # Unknown flags and no subcommand => cannot positively classify as
+            # safe (e.g. `git --online -3` is an invalid command) => fail closed.
             return [PSCustomObject]@{
                 Command = $Command; Decision = 'ask'
                 Reason = "$DisplayName invoked with flags but no recognized subcommand (fail-closed)"; MatchedPattern = ""; Risk = 'unknown'; Tier = 'unregistered'

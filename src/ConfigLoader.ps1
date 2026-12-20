@@ -701,8 +701,11 @@ function Test-ConfigSchema {
         $domain = $Config.commands.$domainKey
         $hasReadOnly = Get-Member -InputObject $domain -Name 'read_only' -MemberType NoteProperty
         $hasModifying = Get-Member -InputObject $domain -Name 'modifying' -MemberType NoteProperty
+        # v6 Slice 2 (spec 3.1.1): strictness_gated / parameter_commands also qualify a domain.
+        $hasGatedDom = Get-Member -InputObject $domain -Name 'strictness_gated' -MemberType NoteProperty -ErrorAction SilentlyContinue
+        $hasParamDom = Get-Member -InputObject $domain -Name 'parameter_commands' -MemberType NoteProperty -ErrorAction SilentlyContinue
 
-        if (-not $hasReadOnly -and -not $hasModifying) {
+        if (-not $hasReadOnly -and -not $hasModifying -and -not $hasGatedDom -and -not $hasParamDom) {
             throw "Configuration validation failed: domain '$domainKey' must have 'read_only' and/or 'modifying' entries"
         }
 
@@ -806,13 +809,33 @@ function Test-ConfigSchema {
                         }
                     }
                     if ($hasParam) {
-                        if (-not (Get-Member -InputObject $rule -Name 'match' -MemberType NoteProperty) -or $rule.match -notin @('present','values')) {
-                            throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') must have 'match' of 'present' or 'values'"
+                        # v6 Slice 2 (spec 3.1.1): match gains 'regex' and 'regex_outside'.
+                        if (-not (Get-Member -InputObject $rule -Name 'match' -MemberType NoteProperty) -or $rule.match -notin @('present','values','regex','regex_outside')) {
+                            throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') must have 'match' of 'present', 'values', 'regex' or 'regex_outside'"
                         }
-                        if ($rule.match -eq 'values') {
+                        if ($rule.match -in @('values','regex','regex_outside')) {
                             if (-not (Get-Member -InputObject $rule -Name 'values' -MemberType NoteProperty) -or -not $rule.values) {
                                 throw "Configuration validation failed: values-rule in '$cmdName' (domain '$domainKey') must have a non-empty 'values' array"
                             }
+                        }
+                        if ($rule.match -in @('regex','regex_outside')) {
+                            foreach ($rv in @($rule.values)) {
+                                try { $null = [regex]::new("$rv") }
+                                catch {
+                                    throw "Configuration validation failed: invalid regex '$rv' in $rule.match rule of '$cmdName' (domain '$domainKey')"
+                                }
+                            }
+                        }
+                        # Optional position (v4-M2): restrict matching to pre-subcommand flags.
+                        if (Get-Member -InputObject $rule -Name 'position' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                            if ($rule.position -notin @('global','subcommand')) {
+                                throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') position must be 'global' or 'subcommand', got '$($rule.position)'"
+                            }
+                        }
+                        # Optional case_sensitive_param (v2-M1): match flag names case-sensitively.
+                        if ((Get-Member -InputObject $rule -Name 'case_sensitive_param' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+                            $rule.case_sensitive_param -isnot [bool]) {
+                            throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') case_sensitive_param must be a boolean"
                         }
                     }
                     if (-not (Get-Member -InputObject $rule -Name 'decision' -MemberType NoteProperty) -or $rule.decision -notin @('read-only','modifying','strictness_gated')) {
@@ -1257,10 +1280,93 @@ function Load-Config {
                         $paramLookup[$alias.ToString().ToLowerInvariant()] = $pEntry
                     }
                 }
+                # v6 Slice 2 (spec 3.1.1): pre-compile regex / regex_outside rule values.
+                foreach ($rule in $pEntry.rules) {
+                    if ($rule.match -in @('regex','regex_outside')) {
+                        $compiledRuleRegexes = @()
+                        foreach ($rv in @($rule.values)) {
+                            $compiledRuleRegexes += [regex]::new("$rv", [System.Text.RegularExpressions.RegexOptions]::Compiled)
+                        }
+                        $rule | Add-Member -MemberType NoteProperty -Name '_compiledRegexes' -Value $compiledRuleRegexes -Force
+                    }
+                }
             }
             $domain | Add-Member -MemberType NoteProperty -Name '_parameterCommandLookup' -Value $paramLookup -Force
         }
     }
+
+    # v6 Slice 2 (spec 3.1.3): CLI_Tools cross-domain parameter index.
+    # Case-insensitively locate CLI_Tools (and Linux as a secondary source);
+    # CLI_Tools entries win over Linux entries with the same key.
+    $cliToolsDomain = $null
+    $linuxDomainSec = $null
+    foreach ($key in $config.commands.PSObject.Properties.Name) {
+        $kl = $key.ToLowerInvariant()
+        if ($kl -eq 'cli_tools') { $cliToolsDomain = $config.commands.$key }
+        elseif ($kl -eq 'linux') { $linuxDomainSec = $config.commands.$key }
+    }
+    $cliLookupAll = @{}
+    if ($linuxDomainSec -and (Get-Member -InputObject $linuxDomainSec -Name 'parameter_commands' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
+        foreach ($cmdName in $linuxDomainSec.parameter_commands.PSObject.Properties.Name) {
+            $pEntry = $linuxDomainSec.parameter_commands.$cmdName
+            $cliLookupAll[$cmdName.ToLowerInvariant()] = $pEntry
+            if (Get-Member -InputObject $pEntry -Name 'aliases' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                foreach ($alias in $pEntry.aliases) { $cliLookupAll[$alias.ToString().ToLowerInvariant()] = $pEntry }
+            }
+        }
+    }
+    if ($cliToolsDomain -and (Get-Member -InputObject $cliToolsDomain -Name 'parameter_commands' -MemberType NoteProperty -ErrorAction SilentlyContinue)) {
+        foreach ($cmdName in $cliToolsDomain.parameter_commands.PSObject.Properties.Name) {
+            $pEntry = $cliToolsDomain.parameter_commands.$cmdName
+            $cliLookupAll[$cmdName.ToLowerInvariant()] = $pEntry
+            if (Get-Member -InputObject $pEntry -Name 'aliases' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                foreach ($alias in $pEntry.aliases) { $cliLookupAll[$alias.ToString().ToLowerInvariant()] = $pEntry }
+            }
+        }
+    }
+    $config | Add-Member -MemberType NoteProperty -Name '_cliToolsParameterLookup' -Value $cliLookupAll -Force
+
+    # v6 Slice 2 (spec 3.1.3 / design 4.2.2): publish $script:ConfiguredCliHeads
+    # (HashSet, OrdinalIgnoreCase) = known_command_prefixes + CLI_Tools
+    # parameter_commands keys/aliases + literal first tokens of CLI_Tools tier
+    # patterns. Load-Config is the ONLY writer; Test-CliHeadToken falls back to
+    # the built-in bootstrap set when this stays $null (unit tests without config).
+    $cliHeads = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if (Get-Member -InputObject $config -Name 'known_command_prefixes' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        foreach ($p in @($config.known_command_prefixes)) {
+            if ($p) { [void]$cliHeads.Add("$p".Trim().ToLowerInvariant()) }
+        }
+    }
+    foreach ($srcDomain in @($cliToolsDomain, $linuxDomainSec)) {
+        if (-not $srcDomain) { continue }
+        if (Get-Member -InputObject $srcDomain -Name 'parameter_commands' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+            foreach ($cmdName in $srcDomain.parameter_commands.PSObject.Properties.Name) {
+                [void]$cliHeads.Add($cmdName.ToLowerInvariant())
+                $pEntry = $srcDomain.parameter_commands.$cmdName
+                if (Get-Member -InputObject $pEntry -Name 'aliases' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                    foreach ($alias in $pEntry.aliases) { [void]$cliHeads.Add("$alias".ToString().ToLowerInvariant()) }
+                }
+            }
+        }
+        foreach ($tierName in @('read_only','strictness_gated','modifying')) {
+            if (-not (Get-Member -InputObject $srcDomain -Name $tierName -MemberType NoteProperty -ErrorAction SilentlyContinue)) { continue }
+            foreach ($entry in $srcDomain.$tierName) {
+                if (-not (Get-Member -InputObject $entry -Name 'patterns' -MemberType NoteProperty -ErrorAction SilentlyContinue)) { continue }
+                foreach ($pattern in $entry.patterns) {
+                    $pt = "$pattern"
+                    if (-not $pt) { continue }
+                    # Literal first token only: strip a leading ^, then take the
+                    # leading [A-Za-z][\w-]* run. Patterns starting with a regex
+                    # metachar or '-' contribute nothing.
+                    $ptTrim = $pt -replace '^\^', ''
+                    if ($ptTrim -match '^([A-Za-z][A-Za-z0-9_-]*)') {
+                        [void]$cliHeads.Add($Matches[1].ToLowerInvariant())
+                    }
+                }
+            }
+        }
+    }
+    $script:ConfiguredCliHeads = $cliHeads
 
     # 5. Return the config object
     return $config
