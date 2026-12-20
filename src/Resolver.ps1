@@ -143,7 +143,8 @@ function New-ResolveContext {
         [string]$ResolvedExecutable = '',
         [bool]$IsRemote = $false,
         [int]$Depth = 0,
-        [bool]$ArgsFromStdin = $false
+        [bool]$ArgsFromStdin = $false,
+        [bool]$StdinLiteralDouble = $false
     )
     return [PSCustomObject]@{
         HasStdinSource     = $HasStdinSource
@@ -154,6 +155,7 @@ function New-ResolveContext {
         IsRemote           = $IsRemote
         Depth              = $Depth
         ArgsFromStdin      = $ArgsFromStdin
+        StdinLiteralDouble = $StdinLiteralDouble
     }
 }
 
@@ -163,7 +165,8 @@ function Copy-ResolveContext {
     return New-ResolveContext -HasStdinSource $Ctx.HasStdinSource -StdinText $Ctx.StdinText `
         -StdinIsLiteral $Ctx.StdinIsLiteral -IsPipelineSink $Ctx.IsPipelineSink `
         -ResolvedExecutable $Ctx.ResolvedExecutable -IsRemote $Ctx.IsRemote `
-        -Depth $Ctx.Depth -ArgsFromStdin $Ctx.ArgsFromStdin
+        -Depth $Ctx.Depth -ArgsFromStdin $Ctx.ArgsFromStdin `
+        -StdinLiteralDouble ([bool]$Ctx.StdinLiteralDouble)
 }
 
 function ConvertTo-GateAsk {
@@ -194,6 +197,368 @@ function Get-SinkHeadInfo {
     if ($script:PsAliasCanonical.ContainsKey($hl)) { $hl = $script:PsAliasCanonical[$hl].ToLowerInvariant() }
     $norm = @($toks | ForEach-Object { $script:UnicodeDashRegex.Replace("$_", '-') })
     return @{ Head = $hl; Tokens = $norm }
+}
+
+function Get-RawShellTokens {
+    # v6 Slice 3: whitespace tokenizer that PRESERVES surrounding quotes.
+    # Get-ShellTokens strips them, but the Form 1 -c eligibility check must see
+    # the RAW token (quotes are part of the shell-invariance contract).
+    param([string]$Text)
+    $tokens = New-Object System.Collections.Generic.List[string]
+    if (-not $Text) { return $tokens.ToArray() }
+    $cur = ''
+    $inSingle = $false
+    $inDouble = $false
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $ch = $Text[$i]
+        if ($ch -eq "'" -and -not $inDouble) { $inSingle = -not $inSingle; $cur += $ch; continue }
+        if ($ch -eq '"' -and -not $inSingle) { $inDouble = -not $inDouble; $cur += $ch; continue }
+        if ((-not $inSingle -and -not $inDouble) -and ($ch -eq ' ' -or $ch -eq "`t")) {
+            if ($cur.Length -gt 0) { $tokens.Add($cur); $cur = '' }
+            continue
+        }
+        $cur += $ch
+    }
+    if ($cur.Length -gt 0) { $tokens.Add($cur) }
+    return $tokens.ToArray()
+}
+
+function Remove-ShellQuotes {
+    param([string]$Token)
+    return ("$Token" -replace "['`"]", '')
+}
+
+function Get-PythonInvocation {
+    <#
+    .SYNOPSIS
+        v6 Slice 3 (spec 3.4.4, F8/P3): parse a python-family command line.
+        Interpreter flags are counted STRICTLY before the first of -c, -m, -,
+        --, or a script positional (V3-R11: 'python - -I' has -I as a script
+        arg). Short bundles expand (-BI -> B,I; -ic -> i + -c); -W/-X consume a
+        value. Case-sensitive: lowercase i = inspect, uppercase I/P = isolated.
+    #>
+    param([string]$Command)
+    $toks = @(Get-RawShellTokens -Text $Command)
+    $flags = New-Object System.Collections.Generic.List[string]
+    $mode = 'none'
+    $rawCode = ''
+    $positional = ''
+    $i = 1
+    while ($i -lt $toks.Count) {
+        $raw = "$($toks[$i])"
+        $u = Remove-ShellQuotes -Token $raw
+        if ($u -eq '-') { $mode = 'stdin'; break }
+        if ($u -eq '-c') {
+            $mode = 'c'
+            if (($i + 1) -lt $toks.Count) { $rawCode = "$($toks[$i + 1])" }
+            break
+        }
+        if ($u -eq '-m') { $mode = 'script'; break }
+        if ($u -eq '--') {
+            if (($i + 1) -lt $toks.Count) {
+                $nx = Remove-ShellQuotes -Token "$($toks[$i + 1])"
+                if ($nx -eq '-') { $mode = 'stdin' }
+                else { $mode = 'script'; $positional = $nx }
+            }
+            break
+        }
+        if ($u.StartsWith('--')) { $i++; continue }   # long option: never a bundle
+        if ($u.StartsWith('-') -and $u.Length -gt 1) {
+            $chars = $u.Substring(1)
+            $skipNext = $false
+            for ($j = 0; $j -lt $chars.Length; $j++) {
+                $ch = $chars[$j]
+                if ($ch -eq 'c') {
+                    $mode = 'c'
+                    if ($j -lt ($chars.Length - 1)) { $rawCode = $chars.Substring($j + 1) }
+                    elseif (($i + 1) -lt $toks.Count) { $rawCode = "$($toks[$i + 1])" }
+                    $skipNext = $true
+                    break
+                }
+                if ($ch -eq 'W' -or $ch -eq 'X') {
+                    if ($j -eq ($chars.Length - 1) -and ($i + 1) -lt $toks.Count) { $skipNext = $true }
+                    $flags.Add("$ch") | Out-Null
+                    break
+                }
+                $flags.Add("$ch") | Out-Null
+            }
+            if ($mode -eq 'c') { break }
+            if ($skipNext) { $i++ }
+            $i++
+            continue
+        }
+        # non-flag positional: script operand
+        $mode = 'script'
+        $positional = $u
+        break
+    }
+    # -ccontains: case-SENSITIVE membership (i vs I distinction, D4/V3-R11).
+    $isolated = ($flags -ccontains 'I') -or ($flags -ccontains 'P')
+    $inspect = $flags -ccontains 'i'
+    return @{
+        Mode          = $mode
+        RawCodeToken  = $rawCode
+        InterpFlags   = $flags.ToArray()
+        IsIsolated    = [bool]$isolated
+        Inspect       = [bool]$inspect
+        Positional    = $positional
+    }
+}
+
+function Test-PythonForm1Invariant {
+    <#
+    .SYNOPSIS
+        v6 Slice 3 (D3, V2-B5/V3-B1): the raw -c token is shell-invariant only
+        when it excludes smart quotes (U+2018..U+201E) and matches exactly one
+        of the two Form 1 regexes (single-quoted also rejects a trailing \').
+    #>
+    param([string]$RawToken)
+    $t = "$RawToken"
+    if (-not $t) { return $false }
+    if ($t -match "[\u2018-\u201E]") { return $false }
+    # Single-quoted form: an inner ' (incl. bash '' concatenation) or a
+    # trailing \' breaks shell invariance. An inner " is shell-invariant
+    # inside single quotes (bash performs no substitution there) and is
+    # certified by the AST checker itself -- the pinned checker-verdict
+    # cases (PY-13..PY-66) all use single-quoted -c code with inner "
+    # (JSON literals etc.), so the spec sample's negated-class " is a
+    # typo relative to the executable contract. Deviation recorded in
+    # PROGRESS.md.
+    if ($t -match "^'[^'\u2018-\u201E]*'$") {
+        if ($t.EndsWith("\'")) { return $false }
+        return $true
+    }
+    if ($t -match '^"[^$`\\"!%\u2018-\u201E]*"$') { return $true }
+    return $false
+}
+
+function Get-PythonForm1Code {
+    # Extract the code text from a Form-1-validated raw token. The double-quoted
+    # regex already forbids $ ` \ " ! %, so no unescaping is required.
+    param([string]$RawToken)
+    $t = "$RawToken"
+    if ($t.Length -lt 2) { return '' }
+    return $t.Substring(1, $t.Length - 2)
+}
+
+function Test-PythonInterpreterTrusted {
+    <#
+    .SYNOPSIS
+        v6 Slice 3 Gate 2 (D2/B9/V2-M5): bare python/python3/py(.exe) always
+        trusted; otherwise GetFullPath-canonicalized non-UNC / non-\\?\ /
+        non-WindowsApps path must match an anchored trusted_interpreters regex.
+    #>
+    param([string]$RawProgram, $SafePython)
+    $p = "$RawProgram".Trim().Trim('"', "'")
+    if (-not $p) { return $false }
+    if ($p -imatch '^(python|python3|py)(\.exe)?$') { return $true }
+    if ($p.StartsWith('\\')) { return $false }
+    $full = $p
+    try { $full = [System.IO.Path]::GetFullPath($p) } catch { return $false }
+    if ($full.StartsWith('\\')) { return $false }
+    if ($full -imatch '\\WindowsApps(\\|$)') { return $false }
+    if ($SafePython -and $SafePython.CompiledInterpreters) {
+        foreach ($rx in $SafePython.CompiledInterpreters) {
+            if ($rx.IsMatch($full)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-SafePythonConfig {
+    # Return the compiled safe_expressions.python object, or $null.
+    param($Config)
+    if ($Config -and $Config._compiled -and
+        $Config._compiled.PSObject.Properties['safePython']) {
+        return $Config._compiled.safePython
+    }
+    return $null
+}
+
+function Invoke-InlinePythonCheck {
+    <#
+    .SYNOPSIS
+        v6 Slice 3 (spec 3.4.4): certify $Code via py_ast_check.py. Honors the
+        $script:PyAstCheckOverride mock seam FIRST, then bounds / per-call cap /
+        isolation / cd-taint guards, then spawns the checker with a timeout.
+        Tier map (INV-6): certified -> read_only allow; concrete offense ->
+        modifying ask; indeterminate -> unclassified ask.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Command,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Code,
+        [Parameter(Mandatory = $true)]$Inv,
+        [Parameter(Mandatory = $true)]$Config
+    )
+    $sp = Get-SafePythonConfig -Config $Config
+    $mk = {
+        param($d, $r, $mp, $t)
+        [PSCustomObject]@{
+            Command        = $Command
+            Decision       = $d
+            Reason         = $r
+            MatchedPattern = $mp
+            Risk           = $(if ($d -eq 'allow') { 'none' } else { 'unknown' })
+            Tier           = $t
+        }
+    }
+    if (-not $sp -or -not $sp.Enabled) {
+        return & $mk 'ask' 'python inline check unavailable (fail-closed)' 'python-disabled' 'unclassified'
+    }
+
+    $cwdVal = ''
+    if (-not $Inv.IsIsolated) { $cwdVal = "$($Config._cwd)" }
+    $req = @{
+        code                = $Code
+        cwd                 = $cwdVal
+        allowed_modules     = @($sp.AllowedModules)
+        allowed_calls_extra = @($sp.AllowedCallsExtra)
+        denied_calls        = @($sp.DeniedCalls)
+    }
+    $reqJson = ConvertTo-Json -InputObject $req -Compress -Depth 4
+
+    # -- Mock seam (Run-Tests.ps1 contract): replaces the whole checker call --
+    $ov = $script:PyAstCheckOverride
+    if ($ov) {
+        if ($ov.Contains('Log')) { [void]$ov['Log'].Add($reqJson) }
+        switch ("$($ov['Mode'])") {
+            'Safe' { return & $mk 'allow' 'python inline code certified read-only (override)' 'python-ast' 'read_only' }
+            'Unsafe' { return & $mk 'ask' "python inline code unsafe: $($ov['Offense'])" 'python-ast' 'modifying' }
+            'SyntaxError' { return & $mk 'ask' 'python inline check indeterminate: SyntaxError' 'python-ast' 'unclassified' }
+            'Timeout' { return & $mk 'ask' 'python inline check indeterminate: checker timed out' 'python-ast' 'unclassified' }
+            'MalformedJson' { return & $mk 'ask' 'python inline check indeterminate: malformed checker output' 'python-ast' 'unclassified' }
+            'MissingPython' { return & $mk 'ask' 'python inline check indeterminate: checker interpreter missing' 'python-ast' 'unclassified' }
+            default { return & $mk 'ask' 'python inline check indeterminate: unknown override mode' 'python-ast' 'unclassified' }
+        }
+    }
+
+    # -- Guards (INV-6: every indeterminate outcome is unclassified) --
+    if ([System.Text.Encoding]::UTF8.GetByteCount($Code) -gt [int]$sp.MaxCodeBytes) {
+        return & $mk 'ask' "python code exceeds max_code_bytes=$($sp.MaxCodeBytes)" 'python-bounds' 'unclassified'
+    }
+    if ([int]$script:PyAstChecksUsed -ge [int]$sp.MaxChecksPerCommand) {
+        return & $mk 'ask' "inline python check budget exceeded (max_checks_per_command=$($sp.MaxChecksPerCommand))" 'python-budget' 'unclassified'
+    }
+    if ($sp.RequireIsolated -and -not $Inv.IsIsolated) {
+        return & $mk 'ask' 'python invocation not isolated (require_isolated)' 'python-isolation' 'unclassified'
+    }
+    if (-not $Inv.IsIsolated -and $script:CwdChangedInCall) {
+        return & $mk 'ask' 'working directory changed in this tool call (CwdChangedInCall)' 'python-cwd-taint' 'unclassified'
+    }
+    $interp = "$($sp.InterpreterPath)"
+    if (-not $interp -or -not (Test-Path -LiteralPath $interp)) {
+        return & $mk 'ask' 'python inline check indeterminate: checker interpreter not found' 'python-missing-interpreter' 'unclassified'
+    }
+    [int]$script:PyAstChecksUsed = [int]$script:PyAstChecksUsed + 1
+
+    # -- Spawn: <interp> -I -S -X utf8 <checker> (B10, UTF-8 streams) --
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $interp
+    $psi.Arguments = '-I -S -X utf8 "' + $sp.CheckerExecutablePath + '"'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    # StandardInputEncoding/StandardOutputEncoding/StandardErrorEncoding exist
+    # only on .NET Core (pwsh 7). powershell.exe 5.1 lacks the properties, so
+    # guard them; stdout is decoded explicitly via a UTF-8 StreamReader below
+    # so both runtimes read the checker's -X utf8 output identically.
+    if ($psi.PSObject.Properties['StandardInputEncoding']) {
+        $psi.StandardInputEncoding = $utf8
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+    }
+    $proc = $null
+    $out = ''
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $inBytes = $utf8.GetBytes($reqJson)
+        $proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+        $proc.StandardInput.BaseStream.Flush()
+        $proc.StandardInput.Close()
+        if (-not $proc.WaitForExit([int]$sp.TimeoutMs)) {
+            try { $proc.Kill() } catch { }
+            return & $mk 'ask' 'python inline check indeterminate: checker timed out' 'python-timeout' 'unclassified'
+        }
+        $reader = New-Object System.IO.StreamReader($proc.StandardOutput.BaseStream, $utf8)
+        $out = $reader.ReadToEnd()
+        $reader.Dispose()
+    }
+    catch {
+        return & $mk 'ask' ('python inline check indeterminate: ' + $_.Exception.Message) 'python-spawn-error' 'unclassified'
+    }
+    finally {
+        if ($proc) { try { $proc.Dispose() } catch { } }
+    }
+
+    $obj = $null
+    try { $obj = ConvertFrom-Json "$out" } catch { $obj = $null }
+    if (-not $obj -or -not $obj.PSObject.Properties['parse_ok']) {
+        return & $mk 'ask' 'python inline check indeterminate: malformed checker output' 'python-malformed' 'unclassified'
+    }
+    if (-not [bool]$obj.parse_ok) {
+        $off = "$($obj.offense)"
+        if (-not $off) { $off = 'SyntaxError' }
+        return & $mk 'ask' "python inline check indeterminate: $off" 'python-ast' 'unclassified'
+    }
+    if ([bool]$obj.safe) {
+        return & $mk 'allow' 'python inline code certified read-only' 'python-ast' 'read_only'
+    }
+    $off2 = "$($obj.offense)"
+    if (-not $off2) { $off2 = 'unspecified offense' }
+    return & $mk 'ask' "python inline code unsafe: $off2" 'python-ast' 'modifying'
+}
+
+function Invoke-PythonInlinePath {
+    <#
+    .SYNOPSIS
+        v6 Slice 3 normal-path Form 1 interception (before the CLI_Tools
+        parameter lookup): python-family head + Mode 'c' -> inspect guard,
+        trust check, Form 1 quoting check, then the AST hook. Returns $null to
+        fall through (Mode none/script/stdin keep the existing resolution).
+    #>
+    param([string]$Command, $Config)
+    $sp = Get-SafePythonConfig -Config $Config
+    if (-not $sp -or -not $sp.Enabled) { return $null }
+    $hi = Get-SinkHeadInfo -Command $Command
+    $headLc = "$($hi.Head)".ToLowerInvariant()
+    $headIsPy = ($headLc -in @('python', 'python3', 'py'))
+    if (-not $headIsPy) {
+        # Path-shaped interpreter heads (C:\Python314\python.exe, ./python3,
+        # /usr/bin/python) are still the python family; they must reach the
+        # trust check (python-untrusted ask) rather than 'unknown command'.
+        if ($headLc -match '(?:^|[/\\])(python|python3|py)(\.exe|\.cmd|\.bat)?$') { $headIsPy = $true }
+    }
+    if (-not $headIsPy) { return $null }
+    $rawToks = @(Get-RawShellTokens -Text $Command)
+    $rawProg = ''
+    if ($rawToks.Count -gt 0) { $rawProg = "$($rawToks[0])" }
+    $inv = Get-PythonInvocation -Command $Command
+    $mkAsk = {
+        param($r, $mp)
+        [PSCustomObject]@{
+            Command        = $Command
+            Decision       = 'ask'
+            Reason         = $r
+            MatchedPattern = $mp
+            Risk           = 'unknown'
+            Tier           = 'unclassified'
+        }
+    }
+    if ($inv.Inspect) {
+        return & $mkAsk 'python -i reads further code from stdin (fail-closed)' 'python-inspect'
+    }
+    if (-not (Test-PythonInterpreterTrusted -RawProgram $rawProg -SafePython $sp)) {
+        return & $mkAsk "python interpreter not trusted: $rawProg" 'python-untrusted'
+    }
+    if ($inv.Mode -ne 'c') { return $null }
+    if (-not (Test-PythonForm1Invariant -RawToken $inv.RawCodeToken)) {
+        return & $mkAsk 'python -c quoting is not shell-invariant (fail-closed)' 'python-noninvariant'
+    }
+    $code = Get-PythonForm1Code -RawToken $inv.RawCodeToken
+    return Invoke-InlinePythonCheck -Command $Command -Code $code -Inv $inv -Config $Config
 }
 
 function ConvertTo-AwkBlankedProgram {
@@ -761,8 +1126,21 @@ function Invoke-StdinConsumerGate {
     # classification runs with -IsRemote so local path policy cannot allow it.
     $literalBody = [bool]($Ctx.StdinIsLiteral -and "$($Ctx.StdinText)".Trim())
 
-    # -- Branch 1: python family (Get-PythonInvocation + inline AST hook land in Slice 3) --
+    # -- Branch 1: python family (v6 Slice 3: inline AST certification) --
     if ($head -in @('python','python3','py')) {
+        $spG = Get-SafePythonConfig -Config $Config
+        if (-not $spG -or -not $spG.Enabled) {
+            return ConvertTo-GateAsk -Command $Command -Reason 'python reads code from stdin (fail-closed)'
+        }
+        $invG = Get-PythonInvocation -Command $Command
+        if ($invG.Inspect) {
+            return ConvertTo-GateAsk -Command $Command -Reason 'python -i reads further code from stdin (fail-closed)'
+        }
+        $litG = [bool]($Ctx.StdinIsLiteral -and -not [bool]$Ctx.StdinLiteralDouble -and
+                        -not $Ctx.IsRemote -and "$($Ctx.StdinText)".Trim())
+        if ($litG -and ($invG.Mode -eq 'stdin' -or $invG.Mode -eq 'none')) {
+            return Invoke-InlinePythonCheck -Command $Command -Code "$($Ctx.StdinText)" -Inv $invG -Config $Config
+        }
         return ConvertTo-GateAsk -Command $Command -Reason 'python reads code from stdin (fail-closed)'
     }
 
@@ -1282,6 +1660,14 @@ function Resolve-Command {
         }
     }
 
+    # v6 (Slice 3): inline Python Form 1 interception. Runs BEFORE Step 0f so a
+    # full-path interpreter (C:\Users\Public\python.exe) is still visible in its
+    # ORIGINAL form - after 0f's stripping it would look like a bare trusted
+    # 'python'. Returns $null (fall through) for Mode none/script/stdin and for
+    # non-python heads.
+    $pyInlineEarly = Invoke-PythonInlinePath -Command $Command -Config $Config
+    if ($pyInlineEarly) { return $pyInlineEarly }
+
     # -------------------------------------------------
     # Step 0f: Full-path stripping (domain-agnostic)
     #   "C:\Program Files\Git\bin\git.exe" status → "git status"
@@ -1577,6 +1963,10 @@ function Resolve-Command {
             break
         }
     }
+
+    # NOTE (v6 Slice 3): the inline Python Form 1 interception moved BEFORE
+    # Step 0f (see Invoke-PythonInlinePath call above) so full-path
+    # interpreters are seen in their original form.
 
     $firstToken = ($Command.Trim() -split '\s+')[0]
     if ($firstToken) {

@@ -431,4 +431,8 @@ class TestCliContract(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    # Emit progress/results on stdout so PowerShell 5.1 harnesses that merge
+    # stderr (2>&1) under $ErrorActionPreference='Stop' do not treat normal
+    # unittest progress lines as terminating NativeCommandErrors.
+    _runner = unittest.TextTestRunner(stream=sys.stdout, verbosity=2)
+    unittest.main(testRunner=_runner)

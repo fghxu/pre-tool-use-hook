@@ -652,8 +652,89 @@ function Invoke-ClassifyEngine {
             IsPipelineSink = [bool]$bs.IsPipelineSink
             PipeIndex      = [int]$bs.PipeIndex
             IsProducer     = $false
+            StdinLiteralDouble = $false
         })
     }
+    # v6 Slice 3 (M4, design 6.6): Form 2 prior literal bindings. A TOP-LEVEL
+    # unconditional single-quoted assignment ($s = 'literal') binds literal
+    # text for a later pipeline stage that starts with $s, unless the variable
+    # is mentioned anywhere else in a rebinding context (second assignment,
+    # foreach iterator, [ref], -OutVariable/-PipelineVariable/-ErrorVariable/
+    # -WarningVariable/-InformationVariable, Set-/New-/Clear-/Remove-Variable).
+    $pyLitProducer = @{}
+    $consumedBindingTexts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if ($domain -eq 'powershell') {
+        $toksM4 = $null; $errsM4 = $null
+        $astM4 = $null
+        try { $astM4 = [System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$toksM4, [ref]$errsM4) } catch { $astM4 = $null }
+        if ($astM4 -and @($errsM4).Count -eq 0) {
+            $pyBindMap = @{}
+            foreach ($stM4 in $astM4.EndBlock.Statements) {
+                if ($stM4 -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                    $stM4.Left -is [System.Management.Automation.Language.VariableExpressionAst]) {
+                    $nmM4 = "$($stM4.Left.VariablePath.UserPath)"
+                    # A bare string on the RHS arrives wrapped in a
+                    # CommandExpressionAst; unwrap before the type test.
+                    $rhsM4 = $stM4.Right
+                    if ($rhsM4 -is [System.Management.Automation.Language.CommandExpressionAst]) { $rhsM4 = $rhsM4.Expression }
+                    if ($rhsM4 -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                        "$($rhsM4.StringConstantType)" -eq 'SingleQuoted' -and
+                        -not $pyBindMap.Contains($nmM4)) {
+                        $pyBindMap[$nmM4] = @{
+                            Text = "$($stM4.Extent.Text)"
+                            Rhs  = "$($rhsM4.Extent.Text)"
+                            Body = "$($rhsM4.Value)"
+                        }
+                    }
+                    else { $pyBindMap[$nmM4] = $null }
+                }
+            }
+            foreach ($nmM4 in @($pyBindMap.Keys)) {
+                if (-not $pyBindMap[$nmM4]) { continue }
+                $escM4 = [regex]::Escape($nmM4)
+                $restM4 = $command.Replace($pyBindMap[$nmM4].Text, ' ')
+                # NOTE: build the regexes by concatenation so a literal '\$'
+                # (regex-escaped dollar) reaches the engine. In a double-quoted
+                # string "\`$$var" yields a raw '$' which the regex engine reads
+                # as an end-anchor, silently disabling every rule.
+                $disqM4 = @(
+                    ('\$' + $escM4 + '\s*(\+|\-|\*|/|%)?='),
+                    ('-(OutVariable|PipelineVariable|ErrorVariable|WarningVariable|InformationVariable|ov|pv|ev|wv|iv)(\s|:)\$?' + $escM4 + '\b'),
+                    ('\bforeach\s*\(\s*\$' + $escM4 + '\b'),
+                    ('\[ref\]\s*\$' + $escM4 + '\b'),
+                    ('\b(Set|New|Clear|Remove)-Variable\s+(-Name\s+)?\$?' + $escM4 + '\b')
+                )
+                $badM4 = $false
+                foreach ($dpM4 in $disqM4) { if ($restM4 -imatch $dpM4) { $badM4 = $true; break } }
+                if ($badM4) { $pyBindMap[$nmM4] = $null; continue }
+                $bStartM4 = $command.IndexOf($pyBindMap[$nmM4].Text)
+                $bEndM4 = $bStartM4 + $pyBindMap[$nmM4].Text.Length
+                for ($jM4 = 0; $jM4 -lt $stdinMeta.Count - 1; $jM4++) {
+                    # The bound variable is the pipeline HEAD; the sink is the
+                    # next segment (PipeIndex >= 1).
+                    if ([int]$stdinMeta[$jM4 + 1].PipeIndex -lt 1) { continue }
+                    $tM4 = "$($stdinMeta[$jM4].Text)"
+                    if (-not $tM4) { continue }
+                    if ($tM4 -imatch ('^\$' + $escM4 + '(\s|$)')) {
+                        # PRIOR binding only: the consumer must occur after the
+                        # assignment in the raw command (PY-71: binding after use).
+                        if ($command.IndexOf($tM4, $bEndM4, [System.StringComparison]::Ordinal) -lt 0) { continue }
+                        $pyLitProducer[$jM4 + 1] = $pyBindMap[$nmM4].Body
+                        [void]$consumedBindingTexts.Add($pyBindMap[$nmM4].Text)
+                        [void]$consumedBindingTexts.Add($pyBindMap[$nmM4].Rhs)
+                        # The bare-variable pipeline head is also dead code.
+                        [void]$consumedBindingTexts.Add($tM4.Trim())
+                    }
+                }
+            }
+        }
+    }
+    # v6 Slice 3 (FIX 8): inert literal-producer segments (PY-06/PY-70) get a
+    # synthetic read_only sub-result in 4e instead of a Resolve-Command pass
+    # (which would hand them the empty-tier case-pattern arm). Only producers
+    # whose text cannot execute anything count: single-quoted forms, or
+    # double-quoted forms with no '$'/backtick substitution.
+    $producerLiteralTexts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     # Literal-producer propagation: a pipeline segment that is a quoted string,
     # a here-string, or a file-less cat heredoc feeds LITERAL text to the next
     # segment. Any other stdin-consuming stage breaks the literal chain
@@ -661,10 +742,11 @@ function Invoke-ClassifyEngine {
     for ($i1s = 0; $i1s -lt $stdinMeta.Count - 1; $i1s++) {
         $m1s = $stdinMeta[$i1s]; $n1s = $stdinMeta[$i1s + 1]
         $body1s = $null
+        $dbl1s = $false
         if ($m1s.Text -match "(?s)^@'\r?\n([\s\S]*?)\r?\n'@") { $body1s = $Matches[1] }
-        elseif ($m1s.Text -match '(?s)^@"\r?\n([\s\S]*?)\r?\n"@') { $body1s = $Matches[1] }
+        elseif ($m1s.Text -match '(?s)^@"\r?\n([\s\S]*?)\r?\n"@') { $body1s = $Matches[1]; $dbl1s = $true }
         elseif ($m1s.Text -match "^'[^'\r\n]*'$") { $body1s = $m1s.Text.Substring(1, $m1s.Text.Length - 2) }
-        elseif ($m1s.Text -match '^"[^"\r\n]*"$') { $body1s = $m1s.Text.Substring(1, $m1s.Text.Length - 2) }
+        elseif ($m1s.Text -match '^"[^"\r\n]*"$') { $body1s = $m1s.Text.Substring(1, $m1s.Text.Length - 2); $dbl1s = $true }
         elseif ($m1s.Head -eq 'cat' -and $m1s.HasStdinSource -and $m1s.StdinIsLiteral) {
             $catFileOp = $false
             foreach ($t1s in @((Get-SinkHeadInfo -Command $m1s.Text).Tokens | Select-Object -Skip 1)) {
@@ -678,8 +760,20 @@ function Invoke-ClassifyEngine {
         if ($null -ne $body1s -and "$body1s".Trim() -and [int]$n1s.PipeIndex -ge 1) {
             $m1s.IsProducer = $true
             $n1s.HasStdinSource = $true
-            if (-not $n1s.StdinIsLiteral) { $n1s.StdinText = $body1s; $n1s.StdinIsLiteral = $true }
+            if (-not $dbl1s -or ("$body1s" -notmatch '[\x24`]')) {
+                [void]$producerLiteralTexts.Add($m1s.Text.Trim())
+            }
+            if (-not $n1s.StdinIsLiteral) { $n1s.StdinText = $body1s; $n1s.StdinIsLiteral = $true; $n1s.StdinLiteralDouble = $dbl1s }
         }
+    }
+    # v6 Slice 3 (M4): apply certified prior variable bindings as literal stdin
+    # producers for their consumer segments.
+    foreach ($kM4 in $pyLitProducer.Keys) {
+        $nM4 = $stdinMeta[[int]$kM4]
+        $nM4.HasStdinSource = $true
+        $nM4.StdinText = $pyLitProducer[$kM4]
+        $nM4.StdinIsLiteral = $true
+        $nM4.StdinLiteralDouble = $false
     }
     # Structural fragments never consume stdin as CODE: 'done < file' is a
     # data redirect feeding the whole loop, and a '|' inside a case pattern
@@ -1121,7 +1215,24 @@ function Invoke-ClassifyEngine {
             if ($inhMeta4e) {
                 $ctx4e = New-ResolveContext -HasStdinSource ([bool]$inhMeta4e.HasStdinSource) -StdinText $inhMeta4e.StdinText `
                     -StdinIsLiteral ([bool]$inhMeta4e.StdinIsLiteral) -IsPipelineSink ([bool]$inhMeta4e.IsPipelineSink) `
-                    -IsRemote $isRemote -Depth $Depth
+                    -IsRemote $isRemote -Depth $Depth -StdinLiteralDouble ([bool]$inhMeta4e.StdinLiteralDouble)
+            }
+            # v6 Slice 3 (M4): a top-level literal-binding assignment whose
+            # variable is certified-consumed by a later python stdin sink is a
+            # dead statement; suppress its 'unknown command' sub-result so the
+            # aggregate tier stays read_only (PY-70).
+            $scTxt4e = "$($sc.CommandText)".Trim()
+            if ($scTxt4e -and ($consumedBindingTexts.Contains($scTxt4e) -or $producerLiteralTexts.Contains($scTxt4e))) {
+                $r = [PSCustomObject]@{
+                    Command        = $sc.CommandText
+                    Decision       = 'allow'
+                    Reason         = 'literal stdin producer certified by consumer gate'
+                    MatchedPattern = 'python-literal-binding'
+                    Risk           = 'none'
+                    Tier           = 'read_only'
+                }
+                $subResults.Add($r) | Out-Null
+                continue
             }
             $r = Resolve-Command -Command $sc.CommandText -Domain $sc.Domain -Config $Config -IsRemote $isRemote -Ctx $ctx4e
 

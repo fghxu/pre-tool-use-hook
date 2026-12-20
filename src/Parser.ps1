@@ -327,7 +327,9 @@ function Split-BashTopLevel {
                     $pos = $eol + 1
                     break
                 }
-                [void]$body.Append($line)
+                # '<<-TAG' strips leading TABS from body lines too (bash
+                # semantics), not just from the terminator.
+                if ($hd.Dash) { [void]$body.Append($line.TrimStart("`t")) } else { [void]$body.Append($line) }
                 if ($eol -lt $len2) { [void]$body.Append("`n"); $pos = $eol + 1 } else { $pos = $len2 }
             }
             $hd.Found = $found
@@ -931,10 +933,17 @@ function Get-CommandDomainCore {
     # ONLY when NAME is not a denied execution-hijacking variable, so
     # '$env:PATH = ...' stays fail-closed (it routes 'powershell' via the
     # Step 4 assignment proof and later hits the env-write gate in 1c).
+    # Stripping applies ONLY when the remainder is a single statement (no
+    # top-level ';' or newline). A multi-statement assignment like
+    # "$s = 'print(1)'; $s | python -" must NOT collapse to the RHS alone --
+    # the binding statement carries meaning (inline-python M4), so it falls
+    # through to the Step 4 AssignmentStatementAst proof and routes
+    # 'powershell'. A quoted ';' in the remainder merely skips the strip,
+    # which is fail-safe (the AST proof handles it).
     # -------------------------------------------------
     if ($Trimmed -match $script:AssignStripTypeCastRegex) {
         $stripped = $script:AssignStripTypeCastRegex.Replace($Trimmed, '', 1)
-        if ($stripped -and $stripped.Trim() -ne $Trimmed) {
+        if ($stripped -and $stripped.Trim() -ne $Trimmed -and $stripped -notmatch '[;\r\n]') {
             return Get-CommandDomain -Command $stripped
         }
     }
@@ -942,14 +951,14 @@ function Get-CommandDomainCore {
         $envName = $Matches[1]
         if (-not (Test-DeniedEnvVarName -Name $envName)) {
             $stripped = $script:AssignStripEnvRegex.Replace($Trimmed, '', 1)
-            if ($stripped -and $stripped.Trim() -ne $Trimmed) {
+            if ($stripped -and $stripped.Trim() -ne $Trimmed -and $stripped -notmatch '[;\r\n]') {
                 return Get-CommandDomain -Command $stripped
             }
         }
     }
     if ($Trimmed -match $script:AssignStripPlainRegex) {
         $stripped = $script:AssignStripPlainRegex.Replace($Trimmed, '', 1)
-        if ($stripped -and $stripped.Trim() -ne $Trimmed) {
+        if ($stripped -and $stripped.Trim() -ne $Trimmed -and $stripped -notmatch '[;\r\n]') {
             return Get-CommandDomain -Command $stripped
         }
     }
@@ -3285,6 +3294,10 @@ function Get-AstCommands {
         $true
     )
     foreach ($str in $stringAsts) {
+        # Here-strings are DATA, never command literals: their bodies are
+        # decomposed by the stdin gate / literal-producer path in the
+        # classifier, not here (v6 Slice 3: PY-08/PY-42 phantom commands).
+        if ("$($str.StringConstantType)" -match 'HereString') { continue }
         $strValue = $str.Value
         # Heuristic: a string that contains command separators or looks like
         # an executable pipeline (starts with a known binary prefix) could be

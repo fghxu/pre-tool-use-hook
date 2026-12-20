@@ -676,6 +676,143 @@ function Test-ConfigSchema {
     $Config | Add-Member -MemberType NoteProperty -Name '_deniedEnvVarRegex' -Value $deniedEnvRegex -Force
     $script:DeniedEnvVarRegex = $deniedEnvRegex
 
+    # safe_expressions.python (Slice 3): inline Python AST certification contract.
+    # Optional section; validated fail-fast at load time and compiled into
+    # _compiled.safePython. Defaults per spec v6 section 2.2 / line 151.
+    $pyEnabled = $false
+    $pyRequireIsolated = $false
+    $pyExecutable = ''
+    $pyTrustedInterpreters = @()
+    $pyTimeoutMs = 1500
+    $pyMaxCodeBytes = 32768
+    $pyMaxChecks = 4
+    $pyAllowedModules = @()
+    $pyAllowedCallsExtra = @()
+    $pyDeniedCalls = @()
+    if ($hasSafeExprs -and $Config.safe_expressions -and
+        (Get-Member -InputObject $Config.safe_expressions -Name 'python' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and
+        $null -ne $Config.safe_expressions.python) {
+        $py = $Config.safe_expressions.python
+        if ($null -ne $py.enabled) {
+            if ($py.enabled -isnot [bool]) {
+                throw "Configuration validation failed: 'safe_expressions.python.enabled' must be a boolean"
+            }
+            $pyEnabled = [bool]$py.enabled
+        }
+        if ($null -ne $py.require_isolated) {
+            if ($py.require_isolated -isnot [bool]) {
+                throw "Configuration validation failed: 'safe_expressions.python.require_isolated' must be a boolean"
+            }
+            $pyRequireIsolated = [bool]$py.require_isolated
+        }
+        if ($null -ne $py.executable -and "$($py.executable)" -ne '') {
+            $exe = "$($py.executable)"
+            if ($exe.StartsWith('\\') -or $exe.StartsWith('\\?\')) {
+                throw "Configuration validation failed: safe_expressions.python.executable must not be a UNC or extended-length path: $exe"
+            }
+            if (-not [System.IO.Path]::IsPathRooted($exe)) {
+                throw "Configuration validation failed: safe_expressions.python.executable must be a rooted path: $exe"
+            }
+            $pyExecutable = $exe
+        }
+        if ($null -ne $py.trusted_interpreters) {
+            if ($py.trusted_interpreters -isnot [array]) {
+                throw "Configuration validation failed: 'safe_expressions.python.trusted_interpreters' must be an array"
+            }
+            foreach ($ti in @($py.trusted_interpreters)) {
+                $tiText = "$ti"
+                if ($tiText -notmatch '^\^.*\$$') {
+                    throw "Configuration validation failed: safe_expressions.python.trusted_interpreters entry '$tiText' must be anchored with ^ and `$"
+                }
+                try { $null = [regex]::new($tiText, [System.Text.RegularExpressions.RegexOptions]::Compiled -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase) } catch {
+                    throw "Invalid regex in safe_expressions.python.trusted_interpreters: $tiText"
+                }
+                $pyTrustedInterpreters += $tiText
+            }
+        }
+        if ($null -ne $py.timeout_ms) {
+            $pyTimeoutMs = [int]$py.timeout_ms
+            if ($pyTimeoutMs -lt 50) {
+                throw "Configuration validation failed: safe_expressions.python.timeout_ms must be >= 50 (got $pyTimeoutMs)"
+            }
+        }
+        if ($null -ne $py.max_code_bytes) {
+            $pyMaxCodeBytes = [int]$py.max_code_bytes
+            if ($pyMaxCodeBytes -lt 1) {
+                throw "Configuration validation failed: safe_expressions.python.max_code_bytes must be >= 1 (got $pyMaxCodeBytes)"
+            }
+        }
+        if ($null -ne $py.max_checks_per_command) {
+            $pyMaxChecks = [int]$py.max_checks_per_command
+            if ($pyMaxChecks -lt 1) {
+                throw "Configuration validation failed: safe_expressions.python.max_checks_per_command must be >= 1 (got $pyMaxChecks)"
+            }
+        }
+        if ($null -ne $py.allowed_modules) { $pyAllowedModules = @($py.allowed_modules | ForEach-Object { "$_" }) }
+        if ($null -ne $py.allowed_calls_extra) {
+            foreach ($ace in @($py.allowed_calls_extra)) {
+                $aceText = "$ace"
+                if ($aceText.Contains('*')) {
+                    throw "Configuration validation failed: safe_expressions.python.allowed_calls_extra must not contain wildcards: $aceText"
+                }
+                $pyAllowedCallsExtra += $aceText
+            }
+        }
+        if ($null -ne $py.denied_calls) { $pyDeniedCalls = @($py.denied_calls | ForEach-Object { "$_" }) }
+    }
+    $pyCompiledInterpreters = @()
+    foreach ($ti in $pyTrustedInterpreters) {
+        $pyCompiledInterpreters += [regex]::new($ti, [System.Text.RegularExpressions.RegexOptions]::Compiled -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+    $pyCheckerPath = Join-Path $PSScriptRoot 'py_ast_check.py'
+    # B10: resolve the checker interpreter ONCE at load time. Never the CWD;
+    # skip Microsoft Store stubs (0-byte WindowsApps aliases) and UNC paths.
+    $pyInterpreterPath = ''
+    if ($pyExecutable) {
+        if (Test-Path -LiteralPath $pyExecutable) {
+            $pyInterpreterPath = (Resolve-Path -LiteralPath $pyExecutable).Path
+        }
+    }
+    else {
+        $pyCwdFull = ''
+        try { $pyCwdFull = [System.IO.Path]::GetFullPath((Get-Location -PSProvider FileSystem).ProviderPath) } catch { }
+        foreach ($pyName in @('python', 'python3', 'py')) {
+            $pyCands = @()
+            try { $pyCands = @(Get-Command -Name $pyName -CommandType Application -ErrorAction SilentlyContinue) } catch { $pyCands = @() }
+            foreach ($pyCand in $pyCands) {
+                $pySrc = "$($pyCand.Source)"
+                if (-not $pySrc) { continue }
+                if ($pySrc.StartsWith('\\')) { continue }
+                if ($pySrc -imatch '\\WindowsApps(\\|$)') { continue }
+                try { if ((Get-Item -LiteralPath $pySrc -ErrorAction SilentlyContinue).Length -eq 0) { continue } } catch { continue }
+                try {
+                    $pySrcDir = [System.IO.Path]::GetDirectoryName($pySrc)
+                    if ($pyCwdFull -and $pySrcDir -and
+                        ($pySrcDir.Equals($pyCwdFull, [System.StringComparison]::OrdinalIgnoreCase))) { continue }
+                } catch { }
+                $pyInterpreterPath = $pySrc
+                break
+            }
+            if ($pyInterpreterPath) { break }
+        }
+    }
+    $safePython = [PSCustomObject]@{
+        Enabled              = $pyEnabled
+        RequireIsolated      = $pyRequireIsolated
+        Executable           = $pyExecutable
+        InterpreterPath      = $pyInterpreterPath
+        TrustedInterpreters  = $pyTrustedInterpreters
+        CompiledInterpreters = $pyCompiledInterpreters
+        TimeoutMs            = $pyTimeoutMs
+        MaxCodeBytes         = $pyMaxCodeBytes
+        MaxChecksPerCommand  = $pyMaxChecks
+        AllowedModules       = $pyAllowedModules
+        AllowedCallsExtra    = $pyAllowedCallsExtra
+        DeniedCalls          = $pyDeniedCalls
+        CheckerExecutablePath = $pyCheckerPath
+    }
+    $Config | Add-Member -MemberType NoteProperty -Name '_safePython' -Value $safePython -Force
+
     # Validate regex patterns in trusted_pattern compile successfully
     foreach ($pattern in $Config.trusted_pattern) {
         try {
@@ -897,6 +1034,11 @@ function Load-Config {
     # Create _compiled container on the config object
     $compiledContainer = [PSCustomObject]@{}
     $config | Add-Member -MemberType NoteProperty -Name '_compiled' -Value $compiledContainer -Force
+
+    # Bridge validated safe_expressions.python (compiled in Test-ConfigSchema)
+    if ($config.PSObject.Properties['_safePython']) {
+        $config._compiled | Add-Member -MemberType NoteProperty -Name 'safePython' -Value $config._safePython -Force
+    }
 
     # Compile trusted_pattern (Singleline so . matches \n for multi-line commands)
     $compiledTrusted = @()
