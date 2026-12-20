@@ -31,11 +31,20 @@ Incoming tool call (JSON on stdin)
   │        each → worst-case wins; extraction failure → ask.  (Skips STEPS 2-4.)
   ├─ STEP 2: untrusted_pattern (regex on raw command) → match ⇒ ask
   ├─ STEP 3: trusted_pattern   (regex on raw command) → match ⇒ allow
-  ├─ STEP 4: classification engine
-  │     ├─ 4a domain detection (content-based, $var = strip first)
+  ├─ STEP 4: classification engine (Invoke-ClassifyEngine; per-call state reset:
+  │     DomainCache, ViewsCache, PyAstChecksUsed, CwdChangedInCall; whole-call `cd`
+  │     taint recorded on the ResolveContext, not the config)
+  │     ├─ 4a domain detection (content-based, $var = strip first; Get-CommandDomain
+  │     │    Steps 0-5 with dual command views — bash view + PS view; a PS-shaped
+  │     │    line never misroutes to linux/dos)
   │     ├─ 4b decompose into sub-commands (AST for PowerShell, regex otherwise;
-  │     │    wrappers unwrapped recursively: ssh, pwsh -Command, Invoke-Command,
-  │     │    docker exec, bash -c, sudo, ...)
+  │     │    bash-aware top-level split (Split-BashTopLevel: non-leading lone `&`,
+  │     │    bash \' and $'...', heredoc/<<</< metadata);
+  │     │    wrappers unwrapped recursively (Expand-CommandWrapper): ssh,
+  │     │    pwsh -Command, Invoke-Command, docker exec, bash -c, sudo, env, xargs
+  │     │    (replace-string + appended-interpreter taint), cmd /k, remote peeling
+  │     │    (ssh / docker exec / kubectl exec ⇒ IsRemote, so CWD/temp carve-outs
+  │     │    never auto-allow a remote deletion))
   │     │    └─ script drilldown (script_drilldown gate armed): a 'pwsh -File
   │     │       <script>.ps1' wrapper OPENS the file, splits it into statements via
   │     │       the same walker, and classifies each as if typed on the command line
@@ -46,8 +55,11 @@ Incoming tool call (JSON on stdin)
   │     ├─ 4d per-sub-command resolution (Resolver, §5) → sub-results WITH Tier
   │     ├─ 4e aggregate: any ask ⇒ ask (collect ALL blockers for the reason)
   │     └─ 4f AST-as-arbiter: only when every blocker is the unknown fallback
-  │          (no MatchedPattern) → re-parse whole line; conclusive ⇒ allow
-  │          (+ tier stamp-back onto untiered sub-results, §6.4)
+  │          (no MatchedPattern) AND the call is not stdin-locked out → re-parse
+  │          whole line; conclusive ⇒ allow (+ tier stamp-back onto untiered
+  │          sub-results, §6.4). Nested shell bodies deeper than 3 levels fail
+  │          closed; arbiter recursion is depth-capped and never re-enters
+  │          arbitration.
   ├─ STEP 8b (llm_second_opinion, when enabled): scope gate → LLM call →
   │     attributed merge (§8); may force ask, never downgrades an ask
   │     └─ llm_third_opinion pair (when armed): identical prompt to a SECOND
@@ -75,13 +87,14 @@ edits with `Load-Config` immediately).
 |---|---|
 | `Hook.ps1` | Entry: stdin JSON → detect IDE → load config → Invoke-Classify → Invoke-LlmReview (STEP 8b, when enabled) → log → stdout. Conditional hard cap: `timeout_ms + 2000` when LLM enabled, else 3000ms (500ms soft warning). Config path override: `PRETOOLHOOK_CONFIG_PATH` env (production default = repo config.json). |
 | `HookAdapter.ps1` | IDE detection, command/path extraction (dot-path walker `Get-InputFieldValues` + `Resolve-FieldPathLeaves` with `[*]` array enumeration, leaves streamed), output shaping per IDE, `ask`→`deny` mapping for Codex. |
-| `ConfigLoader.ps1` | Load + validate + compile config: pattern arrays → regex (auto-anchor `^`; glob `*`→`.*` only after a non-special char), `system_paths`/`editable_paths` → one anchored alternation each, CWD capture (`_cwd`, `_cwdNorm`), per-domain `_parameterCommandLookup`, `trusted_programs`, `safe_expressions` allowlists, `llm_second_opinion` compiled block (optional; absent ⇒ `$null`), `script_drilldown` compiled gate (absent/disabled ⇒ `$null`; publishes shared `$script:ScriptDrilldown`). Legacy-key guards throw fail-closed (e.g. old `modifying_strictness` top-level key). |
-| `Parser.ps1` | Domain detection; decomposition (AST + regex); wrapper/nested extraction (`Find-NestedCommands` with value-taking-flag table); subshell splitting; `Test-RedirectionTarget`; `Resolve-PathPolicy`; `Test-EditableOrCwd`; canonicalization (`ConvertTo-CanonicalWritePath`: relative→CWD anchor, `..` collapse, `\\?\` strip, separator unify, `~` home). Script drilldown engine: runner registry + dispatcher (`Find-ScriptRunnerInvocation`), `Expand-ScriptFile` (gate→trust→resolve→exists→loop→cap→size→claim+read→empty→emit; HT-backed idempotence via `$script:DrilldownVisited` + `Reset-ScriptDrilldownState`), AST walker `-File` sites (SITE A `Get-AstWrapperInnerCommands`, SITE B `Find-NestedCommands`) with a `-DrilldownEnabled` flag so the engine's own content walk collapses nested `-File` to bare paths for step 9b. |
-| `Resolver.ps1` | `Resolve-Command` per sub-command (step order in §5.1); `New-ResolutionResult` (Decision/Reason/MatchedPattern/Risk/Tier); `Get-EffectiveStrictness`; `Test-TrustedProgram` + `Test-StatementContainsModifying`; parameter_commands evaluator + the two parameter parsers (AST for PowerShell, shell tokenizer otherwise). |
-| `Classifier.ps1` | Pipeline orchestration; `Test-TrustedUntrusted`; AST-as-arbiter (`Invoke-PowerShellArbitration`, `Resolve-AsArbiter`, `Merge-WorstTier`); path branch (STEP 1.5); aggregation + reasons (pipeline chains). Script drilldown: `Reset-ScriptDrilldownState` at STEP 4 entry; 4e stamps OriginScript/LineNumber/DisplayText onto SubResults + rewrites blocking-statement reasons to the `<script:b> contains …` template + `DrilldownMarker ⇒ MatchedPattern='script-drilldown'`; 4f prints pre-formatted script reasons verbatim. |
+| `ConfigLoader.ps1` | Load + validate + compile config: pattern arrays → regex (auto-anchor `^`; glob `*`→`.*` only after a non-special char), `system_paths`/`editable_paths` → one anchored alternation each, CWD capture (`_cwd`, `_cwdNorm`), per-domain `_parameterCommandLookup`, `trusted_programs`, `safe_expressions` allowlists (`member_name_allowlist`, `denied_env_vars_regex` with built-in default covering `PATHEXT`), `safe_expressions.python` validation/compile (enabled, executable, trusted_interpreters regexes, allowed_modules, denied_calls, limits), `commands.CLI_Tools` 5-section compile → `$script:ConfiguredCliHeads` + `_cliToolsParameterLookup` (bad config throws fail-closed), `llm_second_opinion` compiled block (optional; absent ⇒ `$null`), `script_drilldown` compiled gate (absent/disabled ⇒ `$null`; publishes shared `$script:ScriptDrilldown`). Legacy-key guards throw fail-closed (e.g. old `modifying_strictness` top-level key). |
+| `Parser.ps1` | Domain detection (`Get-CommandDomain` Steps 0-5 over dual views from `Get-CommandViews` — a bash view and a PowerShell view; `Test-IsPowerShellCmdletName` + `$script:StandardPsVerbs` (104 entries) + `$script:PsAliasCanonical` / `$script:PowerShellOnlyAliases` keep PS-shaped lines out of linux/dos); decomposition (AST + regex; `Split-BashTopLevel` is bash-aware: non-leading lone `&`, bash `\'` and `$'...'`, heredoc/`<<<`/`<` metadata; smart-quote-aware legacy splitters; `Split-SubshellCommands` for `<(...)`/`>(...)` and paired bash backticks; `Get-ParenGroupContents` returns the group list); wrapper/nested extraction (`Find-NestedCommands` with value-taking-flag table); subshell splitting; `Test-RedirectionTarget`; `Resolve-PathPolicy`; `Test-EditableOrCwd`; canonicalization (`ConvertTo-CanonicalWritePath`: relative→CWD anchor, `..` collapse, `\\?\` strip, separator unify, `~` home). Script drilldown engine: runner registry + dispatcher (`Find-ScriptRunnerInvocation`), `Expand-ScriptFile` (gate→trust→resolve→exists→loop→cap→size→claim+read→empty→emit; HT-backed idempotence via `$script:DrilldownVisited` + `Reset-ScriptDrilldownState`), AST walker `-File` sites (SITE A `Get-AstWrapperInnerCommands`, SITE B `Find-NestedCommands`) with a `-DrilldownEnabled` flag so the engine's own content walk collapses nested `-File` to bare paths for step 9b. |
+| `Resolver.ps1` | `Resolve-Command` per sub-command (step order in §5.1) — every recursive call forwards `-Ctx` (`New-ResolveContext` carries DomainCache/ViewsCache/PyAstChecksUsed/CwdChangedInCall/StdinTaint); Step 0a stdin-consumer gate (§5.6); `Expand-CommandWrapper` (local wrappers, xargs replace-string + appended-interpreter taint, ArgsFromStdin, remote peeling ⇒ `IsRemote`); provider-path cmdlet write gate (before `strictness_gated`; literal `env:` non-denied allowed, `env:$dyn`/`function:`/`alias:`/`*::` ⇒ provider-write ask); `Test-AwkSedSafety`; POSIX/pwsh positional script rules; CLI_Tools matching (`Test-CliToolsRule`: 5-section tiers, `match` regex/regex_outside, global `position`, `case_sensitive_param`, pre-subcommand `global_value_flags`, `_cliToolsParameterLookup`); `New-ResolutionResult` (Decision/Reason/MatchedPattern/Risk/Tier); `Get-EffectiveStrictness`; `Test-TrustedProgram` + `Test-StatementContainsModifying`; parameter_commands evaluator + the two parameter parsers (AST for PowerShell, shell tokenizer otherwise; parameter maps use Ordinal case-sensitive dictionaries). |
+| `Classifier.ps1` | Pipeline orchestration (`Invoke-ClassifyEngine` — extracted engine, per-call state reset, whole-call `cd` taint, dual-view `CommandAst` union for PowerShell); `Test-TrustedUntrusted`; AST-as-arbiter (`Invoke-PowerShellArbitration`, `Resolve-AsArbiter`, `Merge-WorstTier`) with arbitration lockout once the stdin gate has fired; Branch 7 explicit-only fallback (Tier `read_only` AND `Source != structural`; a body allow only enriches the Reason); hardened `Test-SafeAst` (walks `CommandElements[0..]`, ParamBlock/CleanBlock, `UsingExpressionAst`, `CommandParameterAst`, Throw/Exit/Return/Break/Continue, PS7 `PipelineChainAst`/`TernaryExpressionAst`, provider/env variable writes; `ForEach-Object` `StaticParameterBinder` MemberName gate); inline Python certification (`Get-PythonInvocation` with `-I`/`-P` isolation + `-i` inspect guard + cd taint, `$script:PyAstCheckOverride` test seam, `Invoke-PythonAstCheck` budget via `PyAstChecksUsed`); path branch (STEP 1.5); aggregation + reasons (pipeline chains). Script drilldown: `Reset-ScriptDrilldownState` at STEP 4 entry; 4e stamps OriginScript/LineNumber/DisplayText onto SubResults + rewrites blocking-statement reasons to the `<script:b> contains …` template + `DrilldownMarker ⇒ MatchedPattern='script-drilldown'`; 4f prints pre-formatted script reasons verbatim. |
 | `LlmReview.ps1` | `Test-LlmReviewScope`, `Get-LlmReviewVerdict` (+`ConvertTo-LlmVerdict` layered parser), `Invoke-LlmReview` (scope→verdict→merge→log), `Test-GatedInvocationSafe` (stage-2 guard) + `Split-GuardTokens`. Script drilldown: `llm_scope='exclude'` drops script-origin entries from the count+sent list; `$subTexts` renders `DisplayText ?? Command` so the LLM prompt/log carry the `<script:basename>` prefix. |
 | `Logger.ps1` | Daily `yyyy-MM-dd.<ide>.log` (text) + `yyyy-MM-dd.<ide>.records.jsonl` (full raw input + structured fields incl. `llm`); `Format-LlmLogBlock` shared reconciliation formatter; per-IDE suffix (claude/copilot/codex). Log dir: `log_file_path` or `~/.pretoolhook/`. |
-| `TestRunner.ps1` | XML-driven runner (`-XmlPath`, `-Filter`, `-Strictness`, `-Cwd`, `-ConfigPath`). |
+| `py_ast_check.py` | Standalone inline-Python AST certifier (spec §3.5): two-pass validation, strict node whitelist, dunder guard, reference gate, module-data longest-prefix rule, instance-method gate, CWD stdlib-shadow scan, exact allowlist constants (zero ModuleType/wildcards). Invoked by `Classifier.ps1` via `Get-PythonInvocation` (isolated `-I -B`, bounded by `max_checks_per_command`/`max_code_bytes`/`timeout_ms`); any failure/timeout ⇒ ask (fail-closed). Unit tests: `test\config\ast-cli-python\test_py_ast_check.py`. |
+| `TestRunner.ps1` | XML-driven runner (`-XmlPath`, `-Filter`, `-Strictness`, `-Cwd`, `-ConfigPath`). Assertion surface extended in Slice 0.5: `reason-not-contains`, `subresult-count` (excluding redirection-target), `subresult-no-tier` (`;`-separated, `(empty)` = unlabeled), `subresult-matched-pattern`, `subresult-reason-contains`, `runtime="pwsh7|ps51"` (other runtime ⇒ case skipped, excluded from Total). |
 | `Run-AllTests.ps1` | One-shot differential over every live suite (auto-discovers; KnownFails baselines; REGRESSION/OK/IMPROVED; `-Filter`, `-ShowOutput`). ASCII-only output (powershell.exe 5.1 mangles UTF-8 em-dashes into smart quotes). |
 
 ---
@@ -147,11 +160,27 @@ the mapping. A forced ask from the LLM feature maps the same way.
 
   "safe_expressions": {
     "dotnet_method_allowlist":        [ /* name-only, INSTANCE calls only ($obj.Name(...), incl. intrinsic .Where/.ForEach) */ ],
-    "dotnet_static_method_allowlist": [ /* type-qualified 'Type::Method' for STATIC [Type]::Method calls; matched vs type as written + reflected full name */ ]
+    "dotnet_static_method_allowlist": [ /* type-qualified 'Type::Method' for STATIC [Type]::Method calls; matched vs type as written + reflected full name */ ],
+    "member_name_allowlist":          [ /* Slice 1c: instance members reachable via ForEach-Object / StaticParameterBinder MemberName gate (compiled allowlist) */ ],
+    "denied_env_vars_regex":          [ /* Slice 1c: env-var names that may NEVER be written via provider/env paths; built-in default covers PATHEXT (and other loader-critical vars) when key absent */ ],
+    "python": {                            // Slice 3: inline Python AST certification (spec §3.5)
+      "enabled": true,
+      "executable": "python",              // resolved via Get-PythonInvocation (-I -B isolation; -i inspect guard; cd taint)
+      "trusted_interpreters": [ /* regexes; interpreter path must match one to certify */ ],
+      "allowed_modules": [ /* exact module allowlist (50 entries); longest-prefix module-data rule */ ],
+      "allowed_calls_extra": [ /* extra instance-method names beyond built-in constants */ ],
+      "denied_calls": [ /* always-denied call names */ ],
+      "require_isolated": true,            // refuse to certify unless -I isolation is available
+      "max_checks_per_command": 8,         // per-call budget (PyAstChecksUsed)
+      "max_code_bytes": 4096,              // refuse to certify a larger inline snippet
+      "timeout_ms": 1500                   // subprocess timeout; any timeout/failure ⇒ ask (fail-closed)
+    }
   },
 
   "commands": {
-    "<Domain>": {                          // DOS_CMD, PowerShell, Linux, Git, Terraform, Docker, Kubernetes, AWS_CLI
+    // 5-section topology (Slice 2). Legacy lowercase-key domains (git/terraform/...) are
+    // folded into CLI_Tools.parameter_commands; PowerShell/AWS_CLI keep their verb tiers.
+    "<Domain>": {                          // DOS_CMD, PowerShell, Linux, CLI_Tools, AWS_CLI
       "modifying_strictness": "normal",    // optional per-domain; consulted ONLY when global == "normal"
       "read_only":        [ { "name": "...", "patterns": ["..."], "description": "..." } ],
       "strictness_gated": [ { "name": "...", "patterns": ["..."], "risk": "low", "description": "..." } ],
@@ -164,6 +193,16 @@ the mapping. A forced ask from the LLM feature maps the same way.
           "rules": [ { "param": ["-d","--data"], "match": "present", "decision": "modifying", "risk": "medium" },
                      { "param": "-X", "match": "values", "values": ["GET","HEAD"], "decision": "read-only" } ],
           "default": "read-only"           // used when the declared param is ABSENT (all modes)
+        },
+        "git": {                            // CLI_Tools head (git/python/...): global flags + per-param rules
+          "global_value_flags": ["-C","-c","--config-env","--git-dir","--work-tree","--namespace"],
+          "rules": [
+            { "param": ["--exec-path"], "position": "global", "match": "regex", "values": ["."], "decision": "modifying", "risk": "high" },
+            { "param": ["-c","--config-env"], "position": "global", "case_sensitive_param": true,
+              "match": "regex_outside", "values": ["^(?i)\\s*(?:color\\.[^=]+|core\\.(?:whitespace|autocrlf|...))..."],  // allowlist of safe -c keys
+              "decision": "modifying", "risk": "high" }
+          ],
+          "default": "read-only"
         }
       }
     }
@@ -202,6 +241,22 @@ branch — byte-identical decisions): empty → ask → canonicalize → temp ra
 CWD/editable allow(low) → loose allow → normal-without-editable allow →
 default **ask(medium)**.
 
+**CLI_Tools matching (Slice 2).** `commands.CLI_Tools` is a 5-section domain
+(`read_only` / `strictness_gated` / `modifying` / `parameter_commands` /
+`modifying_strictness`). Load-Config compiles its `parameter_commands` heads
+into `$script:ConfiguredCliHeads` (the set of heads that route through the
+CLI_Tools ladder) and `_cliToolsParameterLookup`. A configured head resolves via
+`Test-CliToolsRule`: tier arrays first (start-anchored patterns), then
+parameter_commands rules. Rule fields: `position:"global"` matches a flag before
+the subcommand; `case_sensitive_param` makes the param name case-sensitive;
+`match` is `present` / `values` / `regex` / `regex_outside` (regex_outside = the
+value must match the allowlist regex or the rule fires); pre-subcommand
+`global_value_flags` (e.g. git `-C`/`-c`) are skipped when locating the
+subcommand, and a global-only flag such as `--exec-path` is omitted from the
+subcommand token. Tier precedence within a head: modifying > gated > read_only
+(worst-case wins). Legacy lowercase-key domains and PS-only fixtures are
+unchanged. A malformed CLI_Tools block throws at Load-Config (fail-closed).
+
 ---
 
 ## 5. Classification engine
@@ -210,6 +265,17 @@ default **ask(medium)**.
 
 ```
 0   domain normalize
+0a  Stdin-Consumer Gate (v6, spec 3.4.1) — runs BEFORE the domain-key lookup.
+    Detects every stdin source (pipe `|`, `<<`, `<<<`, `<`, `<&`) inherited
+    through -c/-Command /c wrappers; a script operand is checked FIRST; a
+    pwsh --noexit/-noe override regex and cmd /k are honoured. STDIN_PROGRAM_SINKS
+    (diskpart/wmic/netsh/dc/tclsh/irb/at/...) are always-ask; DATA_STDIN_CONSUMERS
+    is a closed set. When the gate fires it LOCKS OUT arbitration for the call.
+0c-unwrap  cmd /c <inner> → re-detect domain of the inner command
+0c-wrap    general local wrapper unwrap (Expand-CommandWrapper): peel sudo/env/
+    nohup/nice/timeout/xargs/... layers; xargs replace-string + appended-
+    interpreter taint; ArgsFromStdin; remote peeling (ssh/docker exec/kubectl
+    exec) sets IsRemote so CWD/temp carve-outs never auto-allow a remote write
 0b  $var = strip (domain-agnostic, recursive; re-detects domain)
 0c  sudo strip (linux/dos)
 0d  git -C / global-option strip
@@ -218,14 +284,29 @@ default **ask(medium)**.
     A token starting with '(' is NEVER consumed as a flag value (2026-08-02:
     `(aws ...` after --request-id is a subexpression, not a value).
 0f  full-path strip (C:\...\git.exe → git) · trusted_programs check
+0f-py  inline Python certification path (Invoke-PythonInlinePath): a `python -c`
+    / here-doc snippet is certified by py_ast_check.py (§2) under the per-call
+    budget; any failure ⇒ fall through (fail-closed to ask)
 7   parameter_commands (modifying rules → read-only rules → default;
     unrecognized VALUE: strict/normal ask, loose default; ABSENT param: default always)
+1a-f4  ForEach-Object -MemberName gate (v6 1c): a member-name write reachable via
+    StaticParameterBinder is gated against member_name_allowlist
+1a-gates  fail-closed asks that run BEFORE the tier arrays (v6 1c, spec P1/P5):
+    (a) POSIX shell script-operand rule (bash/sh/zsh + positional script)
+    (b) pwsh/powershell positional script operand (Linux 2.5c/2.5e standalone-
+        token brace rule)
+    (c) provider-path cmdlet write gate: write cmdlets targeting the provider
+        namespace — literal `env:` non-denied allowed; `env:$dyn`/`function:`/
+        `alias:`/`*::` ⇒ provider-write ask (denied_env_vars_regex enforced)
+    (d) Test-AwkSedSafety (awk/sed program safety)
 1a  read_only pattern arrays            → allow, Tier=read_only
 1a.5 strictness_gated pattern arrays    → strict: ask(Tier=strictness_gated); else allow(Tier=strictness_gated)
 1b  modifying pattern arrays            → ask, Tier=modifying
 2   verb/prefix tiers (PS two-word → one-word; AWS prefixes; risk-tiered)
 2.5 shell flow keywords
-3   fallback ask, MatchedPattern='', Tier='' — with precise-wording variants:
+3   fallback ask, MatchedPattern='', Tier='' — Branch 7 explicit-only (Tier
+    read_only AND Source != structural; a body allow only enriches the Reason).
+    Precise-wording variants:
     static .NET call not on allowlist; aws parsed service+verb matching no
     prefix ⇒ "unregistered AWS verb"; PowerShell Verb-Noun matching no verb
     tier ⇒ "unregistered PowerShell verb"; docker/kubectl/terraform/git first
@@ -291,8 +372,12 @@ back to generic handling).
 ### 5.5 AST-as-arbiter + safe expressions
 
 **Activation:** final decision ask AND every blocker has no `MatchedPattern`
-(unknown fallback only — known modifying and redirect blockers bypass it).
-**Arbitration:** re-parse the whole line; every `CommandAst` must resolve ALLOW
+(unknown fallback only — known modifying and redirect blockers bypass it) AND
+the call is not arbitration-locked-out (the Step 0a stdin gate firing locks
+arbitration out for the whole call — a stdin-carrying command can never be
+certified by body analysis).
+**Arbitration:** re-parse the whole line (dual-view `CommandAst` union for
+PowerShell so a bash-view-detected line still arbitrates); every `CommandAst` must resolve ALLOW
 (directly, or as a wrapper whose inner commands all allow —
 `Resolve-AsArbiter` returns the resolved **tier**, worst-tier-wins across inner
 commands via `Merge-WorstTier`: `strictness_gated` > `read_only` > `''`); then
@@ -313,10 +398,51 @@ Not conclusive ⇒ the original ask stands, unchanged.
 | MemberExpressionAst (property READ) | target safe |
 | InvokeMemberExpressionAst | target safe AND args safe AND (instance call: name ∈ `dotnet_method_allowlist`) OR (static `[Type]::Method`: qualified name ∈ `dotnet_static_method_allowlist`) |
 | ConvertExpressionAst (casts) | child safe |
-| Binary/UnaryExpressionAst | operands safe |
-| CommandAst | its extent text ∈ allowedCommands |
+| Binary/UnaryExpressionAst | operands safe (PS7 `PipelineChainAst` / `TernaryExpressionAst` walked explicitly — never assumed safe) |
+| CommandAst | its extent text ∈ allowedCommands; every `CommandElements[0..]` element is walked (a bare `CommandParameterAst` such as `-Property x` is unsafe) |
+| UsingExpressionAst | **never** (executes in the caller's scope) |
+| Throw/Exit/Return/Break/Continue statements | **never** (control flow is a side effect) |
+| Variable assignment to a provider/env path | **never** unless the target is a literal `env:` name not matched by `denied_env_vars_regex` |
+| `ForEach-Object` with a reachable `-MemberName` | member name must be ∈ `member_name_allowlist` (StaticParameterBinder resolution) |
 | FileRedirectionAst | **never** (redirects belong to Test-RedirectionTarget) |
+| ParamBlock / CleanBlock | all statements safe (recursive) |
 | anything else | unsafe |
+
+### 5.6 Stdin-consumer gate (v6 Slice 1b)
+
+A command that FEEDS a script/text to an interpreter via stdin is not
+certifiable by body analysis — the executed content is whatever the pipe
+carries. Step 0a of `Resolve-Command` therefore asks when a stdin source
+(`|`, `<<` heredoc, `<<<` here-string, `<` file, `<&` dup) reaches a consumer,
+with inheritance through `-c` / `-Command` / `/c` wrapper layers. Details:
+
+- **Script operand checked FIRST** — `pwsh -File x.ps1 < in` asks on the script
+  rule before any stdin reasoning; `pwsh --noexit` / `-noe` override the
+  stdin-interactive assumption; `cmd /k` is treated as interactive.
+- **`STDIN_PROGRAM_SINKS`** (closed list incl. `diskpart`, `wmic`, `netsh`,
+  `dc`, `tclsh`, `irb`, `at`, ...) ⇒ always ask, no literal-content carve-out.
+- **`DATA_STDIN_CONSUMERS`** (closed list, e.g. `sort`, `wc`, `findstr`) ⇒
+  allow when the piped source itself allows.
+- **Interpreter + literal stdin** (`python - <<'EOF' ... EOF` with a literal
+  here-doc) ⇒ the literal body is certified through the normal path (Python
+  via `py_ast_check.py`, PowerShell via the AST path) instead of asking.
+- When the gate fires, **arbitration is locked out** for the whole call (§5.5).
+
+### 5.7 Inline Python certification (v6 Slice 3)
+
+`python -c <snippet>` / `python - <<EOF` bodies are certified by
+`src\py_ast_check.py` (spec §3.5): two-pass validation, strict node whitelist,
+dunder guard, reference gate (every name must resolve to a whitelisted module
+or local binding), module-data longest-prefix rule, instance-method gate, CWD
+stdlib-shadow scan (a local `*.py` shadowing a stdlib module ⇒ refuse), exact
+allowlist constants (zero `ModuleType`/wildcard entries). The interpreter is
+resolved by `Get-PythonInvocation` (must match a
+`safe_expressions.python.trusted_interpreters` regex; `-I -B` isolation
+required when `require_isolated`; `-i` inspect-guarded). Budgets:
+`max_checks_per_command`, `max_code_bytes`, `timeout_ms`. Any error, timeout,
+non-zero exit, or unparseable verdict ⇒ ask (fail-closed). Tests mock the
+checker via the `$script:PyAstCheckOverride` seam; unit tests are
+`test\config\ast-cli-python\test_py_ast_check.py`.
 
 ---
 
@@ -626,11 +752,25 @@ features get isolated fixtures.
 copy of the root config synced on demand by `Sync-Fixtures.ps1`, which REFUSES
 to sync while the root has the LLM enabled or non-normal strictness):
 `test-cases.xml` (742), `test-cases.strictness-gated.normal.xml` (48),
-`test-cases.strictness-gated.strict.xml` (49), `test-cases.trustedpattern.xml`
-(74, `-Cwd` pinned), `test-cases.redirect-strict.xml` (25, `-ConfigPath
-config.strict.json`), `test-fullpipe.xml` (24, spawns the real Hook.ps1).
+`test-cases.strictness-gated.strict.xml` (49),
+`test-cases.trustedpattern-strict.xml` (6, `-Cwd C:\git\repo -Strictness
+strict` — the `multi_replace_string_in_file` array-payload cases, which need
+the full ladder because no intercepted tool carries an array of paths),
+`test-cases.trustedpattern.xml` (68, `-Cwd` pinned; file-tool cases use
+`insert_edit_into_file`, the only still-intercepted single-path file tool),
+`test-cases.redirect-strict.xml` (25, `-ConfigPath
+config.strict.json`), `test-fullpipe.xml` (32, spawns the real Hook.ps1).
 Plus `test-cases.codex.ps1` (17 unit tests: Detect-IDE + Format-Output).
-Current totals: **Run-AllTests 962/962, sandbox 938/938, codex 17/17.**
+Current totals: **Run-AllTests 1706/1706 (powershell.exe 5.1 AND pwsh 7),
+sandbox 938/938, codex 17/17.**
+
+**v6 fixture suite** (`test/config/ast-cli-python/`, `Run-Tests.ps1`): the
+red/green TDD suite for the v6 redesign (slices 0.5/1a/1b/1c/2/3) — meta-runner
+checks, `-Ctx` source scans, `test_py_ast_check.py` unittest, and XML suites
+(`test-cases.domain.xml`, `test-cases.stdin-gate.xml`, `test-cases.ps-safety.xml`,
+`test-cases.wrappers.xml`, `test-cases.cli-tools.xml`, `test-cases.python*.xml`,
+generated trusted/bounds XMLs). Runs under BOTH runtimes; never loads the repo
+root config. `$script:PyAstCheckOverride` is the python-checker mock seam.
 
 **Sandbox** (`test/config/test-strictness-gate/`, `Run-Tests.ps1`): the all-gated
 reference config + suites (normal/strict/trustedpattern/redirect-strict);
@@ -716,6 +856,14 @@ entries for `gradlew`, `adb`, `unzip`, `javap`, `gh`, `net share`, `sc qc`,
 | Positional per-cmdlet target-arg table for the stage-2 guard (options 1/3) | user rejected — interleaved flags break position maps; generic token scan chosen (§8.7) |
 | Old file names: lowercase domains (`powershell`, `dos`), `test-cases.*` at repo root | domains are DOS_CMD/PowerShell/…; suites live under `test/config/live/` |
 | Pipe split restricted to powershell/linux/dos_cmd + paren-blind AWS flag strip (silent auto-allow of commands hidden in `( … )` subexpressions or non-shell pipeline tails) | fixed 2026-08-02 (all-domain pipe split + paren-group extraction + `(`-guard; Decomp-ParenPipeline group pins it) |
+| Legacy regex splitters as the bash-domain decomposition path | `Split-BashTopLevel` (v6 Slice 1a): non-leading lone `&`, bash `\'` / `$'...'`, heredoc/`<<<`/`<` metadata all handled; legacy splitters kept only smart-quote-aware as fallback |
+| Single-view domain detection (a PS-shaped line misrouted to linux/dos) | `Get-CommandViews` dual views + `Test-IsPowerShellCmdletName` (104-entry `$script:StandardPsVerbs`) + `$script:PsAliasCanonical` / `$script:PowerShellOnlyAliases` (v6 1a) |
+| Inline `python -c` / here-doc bodies classified as one opaque unknown command | `py_ast_check.py` AST certification (§5.7) with trusted-interpreter + isolation gates (v6 Slice 3) |
+| `git -c <any-key>` blanket read_only / blanket ask | `-c`/`--config-env` `regex_outside` allowlist of provably-safe config keys; everything else ask (v6 Slice 2/4 config) |
+| Broad `^bash$` / `^sh$` / `^env$` read_only entries | narrowed (v6 Slice 4): bare shells without a script operand stay unknown-ask; `env` only peels as a wrapper |
+| `Invoke-Expression` / `iex` / `Set-Alias` unregistered-verb allow | explicit `^Invoke-Expression\b` / `^iex\b` / `^Set-Alias\b` modifying entries (v6 Slice 4 config) |
+| File tools `create_file` / `replace_string_in_file` in the live fixture posture | user commit 6b85d4c moved them intercept→gated; the trusted-pattern suite repointed to `insert_edit_into_file` (still intercepted) and moved the `multi_replace_string_in_file` array cases to `test-cases.trustedpattern-strict.xml` (strict mode runs the full ladder) — v6 Slice 4 drift resolution |
+| Case-insensitive `@{}` hashtables for parameter maps | `[Dictionary[string,object]]::new([StringComparer]::Ordinal)` in `Get-ShellParameterMap` — `git -c k=v -C "C:\Program Files\repo"` was false-asking because `-C` collided with `-c` (v6 Slice 2 latent bug, fixed in Slice 4) |
 
 ---
 
@@ -729,7 +877,8 @@ entries for `gradlew`, `adb`, `unzip`, `javap`, `gh`, `net share`, `sc qc`,
 2026-07-18-ast-aware-safe-expressions-design · 2026-07-18-design-revision-analysis ·
 2026-07-19-agent-command-guidelines-design · 2026-07-25-path-branch-design ·
 2026-07-25-strictness-gated-design · 2026-08-01-llm-second-opinion-design ·
-2026-08-02-llm-second-opinion-phase2-design · 2026-08-02-llm-second-opinion-phase3-design
+2026-08-02-llm-second-opinion-phase2-design · 2026-08-02-llm-second-opinion-phase3-design ·
+2026-12-18-ast-domain-cli-tools-python-design-v6 · 2026-12-18-ast-domain-cli-tools-python-spec-v6
 
 Execution plans live in `docs/superpowers/plans/` (matching dates).
 Audit reports: `docs/finding_1.md` (engine holes H1–H6), `docs/finding_2.md`

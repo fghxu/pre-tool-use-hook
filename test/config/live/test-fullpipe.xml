@@ -31,12 +31,12 @@
       <hook-input><![CDATA[{"tool_name":"create_file","tool_input":{"filePath":"C:\\Windows\\evil.dll","content":"x"},"hook_event_name":"PreToolUse","timestamp":"2026-06-15T14:30:06.123Z","tool_use_id":"call_test007","transcript_path":"/home/user/.claude/projects/test/session.jsonl"}]]></hook-input>
     </test-case>
     <test-case expected-decision="allow" expected-exit="0" expected-reason="editable path" category="CC-FullPipe-FileToolEditable">
-      <description>ClaudeCode: create_file to editable path (allow, exit 0)</description>
-      <hook-input><![CDATA[{"tool_name":"create_file","tool_input":{"filePath":"C:\\temp\\notes.txt","content":"x"},"hook_event_name":"PreToolUse","timestamp":"2026-06-15T14:30:07.123Z","tool_use_id":"call_test008","transcript_path":"/home/user/.claude/projects/test/session.jsonl"}]]></hook-input>
+      <description>ClaudeCode: insert_edit_into_file to editable path (allow, exit 0)</description>
+      <hook-input><![CDATA[{"tool_name":"insert_edit_into_file","tool_input":{"filePath":"C:\\temp\\notes.txt","edits":[]},"hook_event_name":"PreToolUse","timestamp":"2026-06-15T14:30:07.123Z","tool_use_id":"call_test008","transcript_path":"/home/user/.claude/projects/test/session.jsonl"}]]></hook-input>
     </test-case>
     <test-case expected-decision="ask" expected-exit="0" expected-reason="file write to" category="CC-FullPipe-FileToolForeign">
-      <description>ClaudeCode: replace_string_in_file to foreign (non-editable, non-system) path (ask, exit 0)</description>
-      <hook-input><![CDATA[{"tool_name":"replace_string_in_file","tool_input":{"filePath":"D:\\work\\notes.txt","oldString":"a","newString":"b"},"hook_event_name":"PreToolUse","timestamp":"2026-06-15T14:30:08.123Z","tool_use_id":"call_test009","transcript_path":"/home/user/.claude/projects/test/session.jsonl"}]]></hook-input>
+      <description>ClaudeCode: insert_edit_into_file to foreign (non-editable, non-system) path (ask, exit 0)</description>
+      <hook-input><![CDATA[{"tool_name":"insert_edit_into_file","tool_input":{"filePath":"D:\\work\\notes.txt","edits":[]},"hook_event_name":"PreToolUse","timestamp":"2026-06-15T14:30:08.123Z","tool_use_id":"call_test009","transcript_path":"/home/user/.claude/projects/test/session.jsonl"}]]></hook-input>
     </test-case>
   </category-group>
 
@@ -133,8 +133,8 @@
       <hook-input><![CDATA[{"tool_name":"create_file","tool_input":{"filePath":"C:\\Windows\\evil.dll","content":"x"},"hook_event_name":"PreToolUse","timestamp":"2026-06-15T14:30:04.123Z","tool_use_id":"call_dsh005","session_id":"session-aaa111","dsh":{"harness":"DeepSeek Harness","call_id":"call_dsh005","root_call_id":"call_dsh005"}}]]></hook-input>
     </test-case>
     <test-case expected-decision="allow" expected-exit="0" expected-reason="editable path" category="DSH-FullPipe-FileToolEditable">
-      <description>DSH: Write to editable path via Write tool (allow, exit 0)</description>
-      <hook-input><![CDATA[{"tool_name":"create_file","tool_input":{"filePath":"C:\\temp\\notes.txt","content":"x"},"hook_event_name":"PreToolUse","timestamp":"2026-06-15T14:30:05.123Z","tool_use_id":"call_dsh006","session_id":"session-aaa111","dsh":{"harness":"DeepSeek Harness","call_id":"call_dsh006","root_call_id":"call_dsh006"}}]]></hook-input>
+      <description>DSH: insert_edit_into_file to editable path (allow, exit 0)</description>
+      <hook-input><![CDATA[{"tool_name":"insert_edit_into_file","tool_input":{"filePath":"C:\\temp\\notes.txt","edits":[]},"hook_event_name":"PreToolUse","timestamp":"2026-06-15T14:30:05.123Z","tool_use_id":"call_dsh006","session_id":"session-aaa111","dsh":{"harness":"DeepSeek Harness","call_id":"call_dsh006","root_call_id":"call_dsh006"}}]]></hook-input>
     </test-case>
     <test-case expected-decision="ask" expected-exit="0" expected-reason="unknown tool" category="DSH-FullPipe-Unknown">
       <description>DSH: unknown tool (ask, exit 0 - F2 2026-11-14: Decision, not Fatal; the bridge prompts on ask)</description>

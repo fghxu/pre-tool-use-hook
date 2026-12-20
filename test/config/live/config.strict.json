@@ -1,4 +1,4 @@
-{
+﻿{
   "version": "1.0",
   
   "description": "PreToolUse Hook command classification database. Loaded once at startup into a hash map for O(1) lookup.",
@@ -8,7 +8,7 @@
 
   "_readme": "HOW CLASSIFICATION WORKS: every intercepted tool call is decided 'allow' (run without prompting) or 'ask' (prompt the user). Command-running tools (Bash, PowerShell, run_in_terminal, ...) are classified by matching the command string against the per-domain tiers in 'commands' below. File-writing tools (Write, Edit, create_file, ...) are decided by path policy: system_paths always ask; editable_paths and the current working directory subtree auto-approve. Keys starting with '_' are documentation only and are ignored by the loader.",
   "_readme_tiers": "Per-domain tiers: read_only => allow in every strictness mode | strictness_gated => allow in normal/loose, ask in strict | modifying => always ask (the 'risk' level is shown in the prompt).",
-  "_readme_strictness_guard": "global_modifying_strictness (top level) / modifying_strictness (per-domain) = strict | normal | loose. A global 'strict' or 'loose' FORCES every domain. A per-domain commands.<domain>.modifying_strictness is consulted only when the global value is 'normal'; domains without one inherit 'normal'.",
+  "_readme_strictness_guard": "global_modifying_strictness (top level) / modifying_strictness (per-domain) = strict | normal | loose | normal_override_llm. A global 'strict' or 'loose' FORCES every domain. The normal family ('normal' and 'normal_override_llm') defers to per-domain commands.<domain>.modifying_strictness; a domain WITHOUT one inherits the global normal-family value (was: hardcoded 'normal', changed 2026-10-16). 'normal_override_llm' classifies like 'normal' but lets a locally strictness_gated sub-command overpower an LLM second-opinion veto (only a literal system-path target keeps the veto).",
 
 
   "log_file_path": "c:\\temp\\logs\\prehook\\",
@@ -18,7 +18,11 @@
 
 
   "global_modifying_strictness": "strict",
-  "_comment_global_modifying_strictness": "strict: more prompts (strictness_gated entries ask; AWS flag-stripping disabled). loose: fewer prompts (unrecognized parameter_commands values auto-allow). normal: default; also the only global value that lets per-domain modifying_strictness take effect (see _readme_strictness_guard).",
+  "_comment_global_modifying_strictness": "strict: more prompts (strictness_gated entries ask; AWS flag-stripping disabled). loose: fewer prompts (unrecognized parameter_commands values auto-allow). normal: default; a normal-family value - lets per-domain modifying_strictness take effect (see _readme_strictness_guard). normal_override_llm (2026-10-16): normal-family, same local decisions; additionally a strictness_gated sub-command flagged MODIFYING by the second-opinion LLM is suppressed as policy UNLESS the sub-command text contains a literal system path (then the veto stands). Requires llm_second_opinion.enabled=true to matter; tool gate and path policy are unaffected.",
+  
+  
+  "_comment_answer_deadline_ms": "Per-harness answer deadline: the hook must emit a Decision before this budget expires; on expiry the LLM wait is abandoned and the Decision degrades fail-closed to ask. Kept below the 30s bare-registration kill timer of Copilot/Local so no harness can ever discard our verdict. See docs/config-json-guide.md section 10.5.2.",
+  "answer_deadline_ms": { "Copilot": 28000, "Local": 28000 },
 
   
   "_comment_llm_second_opinion": "Second-opinion LLM cross-check. When enabled, in-scope commands are ALSO classified by an LLM (OpenAI-compatible endpoint). A disagreement in the dangerous direction (local=allow, LLM=modifying) forces ask with *** LLM-VETO *** wording. LLM unreachable/timeout/unparseable also forces ask (*** LLM-DOWN *** / *** LLM-UNUSABLE ***).\n\nFIELD REFERENCE:\n- enabled: true|false. Master kill switch for the entire LLM feature (including check_blindspot).\n- level: 'all' | 'complex_commands' | 'complex_remote'. Scope gate. 'all' = every command; 'complex_commands' = only commands with >= complex_min_subcommands decomposed sub-commands; 'complex_remote' = complex_commands + must also match a remote_indicators regex (aws/kubectl/ssh/docker/curl/etc; git is LOCAL).\n- base_uri: string. LLM API base URL. Required when enabled=true. OpenAI-compatible gateways POST to {base_uri}/v1/chat/completions. A base_uri ending in /anthropic (Bedrock Anthropic Messages API, e.g. https://bedrock-runtime.us-east-1.amazonaws.com/anthropic) POSTs to {base_uri}/v1/messages with the Anthropic wire format (system prompt top-level, max_tokens required, no seed/response_format) and sends x-api-key + anthropic-version: 2023-06-01 instead of a Bearer token.\n- model: string. Model name sent to the API (e.g. 'deepseek-v4-pro', 'GLM-5.2'). Required when enabled=true.\n- api_key: string (optional). Sent as Authorization: Bearer <key> to OpenAI-compatible gateways, or x-api-key: <key> to Anthropic endpoints; omit for local gateways.\n- timeout_ms: integer (>=1). HTTP timeout in milliseconds. Hard cap becomes timeout_ms + 2000 when enabled.\n- temperature: number (0.0-2.0). LLM sampling temperature; 0.0 for deterministic answers.\n- max_tokens: integer (>=1). Maximum tokens in the LLM response (V1: 16; V2: 64 typical).\n- complex_min_subcommands: integer (>=1). Minimum decomposed sub-commands needed for 'complex_commands' and 'complex_remote' levels.\n- attributed_verdicts: true|false. When true (V2 prompt), the LLM receives the numbered sub-command list and answers {\"modifying\":[N]}; flags on strictness_gated sub-commands are SUPPRESSED as policy (veto-suppressed-policy). When false (V1 prompt), bare true/false => full veto on the whole block.\n- json_mode: true|false. When true (V2 only), adds response_format:json_object to the API call (constrains response to valid JSON).\n- remote_indicators: array of regex strings (optional). Custom remote-indicator patterns for the 'complex_remote' level. Omit to use compiled defaults (aws, kubectl, helm, terraform, ssh, scp, sftp, docker, curl, wget, Invoke-RestMethod, irm, Invoke-WebRequest, iwr, Enter-PSSession, New-PSSession, Invoke-Command+ComputerName). git is always LOCAL.\n- check_blindspot: object { enabled: true|false, tiers: [string...] }. When the normal scope gate says out-of-scope AND any sub-command's local Tier is in tiers[], the LLM is still consulted so the human sees its per-sub-command verdict at approval time. CHECK_BLINDSPOT NEVER CHANGES THE DECISION - local ask stays ask. Only enriches the reason text. Default tiers: ['unclassified','unregistered_verb','unregistered_static','unregistered','unknown_domain']. See docs/config-json-guide.md.",
@@ -108,8 +112,19 @@
       "D:\\\\temp\\\\"
     ]
   },
-  
-  
+
+
+  "workspace_roots": {
+    "description": "VS Code only. Extra folders treated exactly like the current working directory by the path policy, so every folder of a multi-root workspace can be used as the CWD (git -C <folder>, redirect targets, file tools). Claude Code / Codex / DSH ignore this block.",
+    "enabled": true,
+    "_comment_discover": "Sources auto-discovered per hook call. [\"vscode\"] scans %APPDATA%\\Code\\User\\workspaceStorage (+ Code - Insiders) and adopts the folders of the FIRST stored workspace that contains the payload CWD; an empty array disables discovery.",
+    "discover": [
+      "vscode"
+    ],
+    "paths": []
+  },
+
+
   "system_paths": {
     "description": "Parent directories where file writes (redirects and file tools) always require approval, in every strictness mode including loose. All subdirectories under these paths are also blocked.",
     "linux": [
@@ -168,17 +183,10 @@
 		"github_repo",
 		"run_vscode_command",
 		"run_in_terminal",
-		"runSubagent",
 		"vscode_get_confirmation",
 		"vscode_get_confirmation_with_options",
 		"vscode_get_terminal_confirmation",
-		"create_file",
-		"create_directory",
-		"create_new_workspace",
-		"create_new_jupyter_notebook",
 		"edit_notebook_file",
-		"replace_string_in_file",
-		"multi_replace_string_in_file",
 		"insert_edit_into_file",
 
 		"Bash",
@@ -186,14 +194,27 @@
   ],
   
   "tool_name_modifying_strictness": "normal",
-  "_comment_tool_name_modifying_strictness": "Governs tools in strictness_gated_tool_name. Effective gate mode = strict if EITHER this OR global_modifying_strictness is strict; otherwise this value. Global loose NEVER loosens the tool gate. | strict = gated tools get FULL path policy (system/foreign paths ask; editable_paths + CWD allow; unextractable path asks). | normal = gated tools skip EXCEPT a system_paths target ALWAYS asks (system_paths is absolute). | loose = !!! IMPORTANT: allows gated tools to write ANYWHERE except system_paths (which still always asks). Only use loose if you fully accept that gated file tools can modify any non-system path without prompting.",
+  "_comment_tool_name_modifying_strictness": "Governs tools in strictness_gated_tool_name. Effective gate mode = strict if EITHER this OR global_modifying_strictness is strict; otherwise this value. Global loose NEVER loosens the tool gate; global normal_override_llm is a normal-family value and NEVER forces the gate strict (2026-10-16). | strict = gated tools get FULL path policy (system/foreign paths ask; editable_paths + CWD allow; unextractable path asks). | normal = gated tools skip EXCEPT a system_paths target ALWAYS asks (system_paths is absolute). | loose = !!! IMPORTANT: allows gated tools to write ANYWHERE except system_paths (which still always asks). Only use loose if you fully accept that gated file tools can modify any non-system path without prompting.",
   
   "_comment_strictness_gated_tool_name": "Tool names gated by tool_name_modifying_strictness (+ global). system_paths is ABSOLUTE: a payload path resolving into system_paths ASKS in EVERY mode (gated AND ignored tools alike). Otherwise: strict => full path policy (editable/CWD allow, foreign ask, unextractable asks); normal/loose => skip (allow) for non-system paths. apply_patch/edit_files paths are extracted best-effort from patch text. Must NOT overlap intercept_tool_name or ignore_tool_name (load-time error). Per-domain strictness never applies: tool gating runs before domain routing.",
   "strictness_gated_tool_name": [
-		"Write",
-		"Edit",
-		"MultiEdit",
-		"NotebookEdit"
+	"apply_patch",
+    "create_file",
+    "create_directory",
+    "create_new_workspace",
+    "create_new_jupyter_notebook",
+    "kill_terminal",
+    "create_and_run_task",
+    "runSubagent",
+    "edit_files",
+	"replace_string_in_file",
+    "multi_replace_string_in_file",
+	"stop_powershell",
+    
+	"Write",
+	"Edit",
+	"MultiEdit",
+	"NotebookEdit"
   ],
   
   
@@ -207,6 +228,24 @@
 		"mcp__mobile__input",
 		"mcp__mobile__system",
 		"mcp__mobile__flow",
+		
+		"explore_subagent",
+		"run_task",
+		"github_text_search",
+		"open_browser_page",
+		"click_element",
+		"screenshot_page",
+		"navigate_page",
+		"read_page",
+		"hover_element",
+		"drag_element",
+		"type_in_page",
+		"handle_dialog",
+		"run_playwright_code",
+		"testFailure",
+		"vscode_reviewPlan",
+		"session_store_sql",
+		"read_powershell",
 
 		"execution_subagent",
 		"get_vscode_api",
@@ -239,10 +278,7 @@
 		"vscode_askQuestions",
 		"switch_agent",
 		"tool_search",
-
 		"mcp__brave-search__brave_web_search",
-
-
 
 		"Explore",
 		"AskUserQuestion",
@@ -267,7 +303,6 @@
 		"WebSearch",
 
 		"ExitPlanMode",
-
 		"TaskStop",
 		"Agent",
 		"ScheduleWakeup"
@@ -387,7 +422,39 @@
     "dotnet_static_method_denylist_regex": [
       "^[\\w.]*isolatedstoragefile::get\\w*$",
       "^[\\w.]*marshal::get\\w*$"
-    ]
+    ],
+    "member_name_allowlist": [
+      "Name", "FullName", "BaseName", "Extention", "DirectoryName", "Directory", "Parent", "Root", "Exists"
+    ],
+    "_comment_denied_env_vars_regex": "User-added denied env-var patterns UNIONED with the built-in D5-class set in ConfigLoader.ps1. Every entry must be fully anchored (^...$); an unanchored entry throws at load time.",
+    "denied_env_vars_regex": [
+      "^(?:PATH|PATHEXT|PSMODULEPATH|PSEXEUTIONPOLICYPREFERENCE|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME)$"
+    ],
+    "_comment_python": "Inline Python AST certification (py_ast_check.py). enabled=false when this section is absent. require_isolated forces -I isolation flags; trusted_interpreters are anchored regexes over the resolved interpreter path. allowed_modules is the frozen import allowlist; every call still must match the frozen call allowlists in py_ast_check.py.",
+    "python": {
+      "enabled": true,
+      "require_isolated": false,
+      "executable": "",
+      "trusted_interpreters": [
+        "^C:\\\\Python3[0-9]+\\\\python\\.exe$",
+        "^C:\\\\Users\\\\[^\\\\]+\\\\AppData\\\\Local\\\\Programs\\\\Python\\\\Python3[0-9]+\\\\python\\.exe$"
+      ],
+      "timeout_ms": 1500,
+      "max_code_bytes": 32768,
+      "max_checks_per_command": 4,
+      "allowed_modules": [
+        "ast", "base64", "binascii", "bisect", "collections", "copy", "csv",
+        "dataclasses", "datetime", "decimal", "difflib", "enum", "fnmatch",
+        "fractions", "functools", "glob", "gzip", "hashlib", "hmac", "html",
+        "importlib.metadata", "io", "ipaddress", "itertools", "json", "math",
+        "ntpath", "operator", "os", "os.path", "pathlib", "platform", "posixpath",
+        "pprint", "re", "shlex", "shutil", "stat", "string", "struct", "sys",
+        "textwrap", "time", "tomllib", "typing", "unicodedata", "urllib.parse",
+        "uuid", "xml.etree.ElementTree", "zlib"
+      ],
+      "allowed_calls_extra": [],
+      "denied_calls": []
+    }
   },
 
 
@@ -478,7 +545,7 @@
 
     "PowerShell": {
       "modifying_strictness": "normal",
-      "description": "PowerShell cmdlets — classified primarily by approved verb",
+      "description": "PowerShell cmdlets â€” classified primarily by approved verb",
       "_comment_tiers": "Explicit read_only/modifying pattern entries (if present) decide first; otherwise the cmdlet verb decides: read_only_verbs => allow, modifying_verbs => ask by risk tier (low/medium/high). strictness_gated covers explicit command patterns only, not verb tiers. Optional per-domain modifying_strictness honored only when the global one is 'normal'.",
       "read_only_verbs": ["Get-*", "Test-*", "Select-*", "Where-*", "Sort-*", "Measure-*", "Compare-*", "Group-*", "Format-*", "ForEach-*", "Out-GridView", "Out-Null", "Out-String", "Out-Host", "Out-Default", "Write-Host", "Write-Output", "Write-Information", "Write-Verbose", "Write-Debug", "Write-Warning", "Read-Host", "Show-*", "Trace-*", "Wait-*", "Connect-*", "Disconnect-*", "Receive-*", "Start-Sleep"],
       "modifying_verbs": {
@@ -508,7 +575,9 @@
         { "name": "Resolve-DnsName",    "patterns": ["Resolve-DnsName *"],                         "description": "DNS lookup" },
         { "name": "Get-NetIPAddress",   "patterns": ["Get-NetIPAddress *"],                        "description": "Get IP configuration" },
         { "name": "Get-NetIPConfiguration", "patterns": ["Get-NetIPConfiguration *"],              "description": "Get IP configuration (detailed)" },
-        { "name": "Set-Location",   "patterns": ["Set-Location *"],                        "description": "Set-Location" },
+        { "name": "Set-Location",       "patterns": ["Set-Location *"],                            "description": "Set-Location" },
+        { "name": "Push-Location",      "patterns": ["Push-Location *"],                           "description": "Push-Location" },
+        { "name": "Pop-Location",       "patterns": ["Pop-Location"],                              "description": "Pop-Location" },
         { "name": "Set-Variable",   "patterns": ["Set-Variable *"],                        "description": "Set-Variable" },
         { "name": "Invoke-Command",     "patterns": ["Invoke-Command *", "icm *"],                 "description": "Execute commands remotely (ScriptBlock classified separately)" },
         { "name": "Remove-PSRemoting",  "patterns": ["Remove-PSRemoting *"],                       "description": "Remove PowerShell remoting" },
@@ -535,11 +604,12 @@
         { "name": "Start-Service",      "patterns": ["Start-Service *"],                           "risk": "medium", "description": "Start a service" },
         { "name": "Restart-Service",    "patterns": ["Restart-Service *"],                         "risk": "medium", "description": "Restart a service" },
         { "name": "Set-Service",        "patterns": ["Set-Service *"],                             "risk": "medium", "description": "Modify service config" },
-        { "name": "Invoke-Expression",  "patterns": ["Invoke-Expression *", "iex *"],              "risk": "high",   "description": "Execute string as command" },
+        { "name": "Invoke-Expression",  "patterns": ["^Invoke-Expression\\b.*", "^iex\\b.*"],              "risk": "high",   "description": "Execute string as command" },
         { "name": "Enter-PSSession",    "patterns": ["Enter-PSSession *", "etsn *"],               "risk": "medium", "description": "Start interactive remote session" },
         { "name": "Enable-PSRemoting",  "patterns": ["Enable-PSRemoting *"],                       "risk": "high",   "description": "Enable PowerShell remoting" },
         { "name": "Set-ExecutionPolicy","patterns": ["Set-ExecutionPolicy *"],                     "risk": "high",   "description": "Change script execution policy" },
-        { "name": "Register-PSSessionConfiguration", "patterns": ["Register-PSSessionConfiguration *"], "risk": "high", "description": "Register session endpoint configuration" }
+        { "name": "Register-PSSessionConfiguration", "patterns": ["Register-PSSessionConfiguration *"], "risk": "high", "description": "Register session endpoint configuration" },
+        { "name": "Set-Alias", "patterns": ["^Set-Alias\\b.*", "^sal\\b.*", "^New-Alias\\b.*", "^nal\\b.*"], "risk": "high", "description": "Create/overwrite command alias" }
       ],
       "parameter_commands": {
         "Invoke-RestMethod": {
@@ -607,7 +677,7 @@
         { "name": "which",    "patterns": ["which *"],                         "description": "Locate command path" },
         { "name": "cd",       "patterns": ["cd *"],                            "description": "Change directory (read-only for filesystem)" },
         { "name": "who",      "patterns": ["who", "whoami","quser","w$"],  "description": "Show logged-in users" },
-        { "name": "env",      "patterns": ["env", "printenv"],                 "description": "Display environment variables" },
+        { "name": "env",      "patterns": ["^env$", "printenv *", "^printenv$"],  "description": "Display environment variables" },
         { "name": "history",  "patterns": ["history *"],                       "description": "Show command history" },
         { "name": "date",     "patterns": ["date"],                            "description": "Display current date/time" },
         { "name": "uptime",   "patterns": ["uptime"],                          "description": "Show system uptime" },
@@ -626,34 +696,17 @@
         { "name": "wget stdout", "patterns": ["wget *-O-*", "wget *-qO-*"],    "description": "Download to stdout (read-only)" },
         { "name": "echo",     "patterns": ["echo *", "echo"],                  "description": "Print text to stdout" },
         { "name": "ping",     "patterns": ["ping *"],                          "description": "Send ICMP echo requests" },
-        { "name": "bash",     "patterns": ["bash", "sh *"],                    "description": "Shell interpreter receiving piped/redirected input" },
+        { "name": "bash",     "patterns": ["^bash$", "^sh$"],                    "description": "Shell interpreter receiving piped/redirected input" },
         { "name": "sleep",    "patterns": ["sleep *"],                         "description": "Delay/suspend execution" },
         { "name": "true",     "patterns": ["true"],                            "description": "Return success (shell builtin)" },
-        { "name": "javap",    "patterns": ["javap *"],                          "description": "Disassemble/inspect Java class files" },
         { "name": "systemctl status",  "patterns": ["systemctl status *"],      "description": "check a systemd unit" },
-        { "name": "systemctl show",  "patterns": ["systemctl show *"],          "description": "show a systemd unit" },
-		{ "name": "adb devices",     "patterns": ["adb devices*"],              "description": "List attached Android devices" },
-        { "name": "adb logcat read", "patterns": ["adb logcat (?!.*-c).*"], "description": "Dump device log (excludes -c clear)" },
-        { "name": "adb shell getprop", "patterns": ["adb shell getprop *"],     "description": "Read device properties" },
-        { "name": "adb shell pm list", "patterns": ["adb shell pm list *"],     "description": "List installed packages" },
-        { "name": "gh pr list",      "patterns": ["gh pr list*"],        "description": "List pull requests" },
-        { "name": "gh pr view",      "patterns": ["gh pr view*"],        "description": "View a pull request" },
-        { "name": "gh pr status",    "patterns": ["gh pr status*"],      "description": "Show PR status" },
-        { "name": "gh repo view",    "patterns": ["gh repo view*"],      "description": "View repository" },
-        { "name": "gh release list", "patterns": ["gh release list*"],   "description": "List releases" },
-        { "name": "gh release view", "patterns": ["gh release view*"],   "description": "View a release" }
+        { "name": "systemctl show",  "patterns": ["systemctl show *"],          "description": "show a systemd unit" }
       ],
       "strictness_gated": [
         { "name": "printf",   "patterns": ["printf *"],      "risk": "low",    "description": "Print Out" },
         { "name": "mkdir",    "patterns": ["mkdir *"],                         "risk": "low",    "description": "Create directory" },
         { "name": "ln",       "patterns": ["ln *"],                            "risk": "low",    "description": "Create hard/symbolic links" },
-        { "name": "unzip",    "patterns": ["unzip *", "unzip"],                 "risk": "low", "description": "Extract archive (writes files)" },
-        { "name": "gradlew",  "patterns": ["[.][/\\\\]gradlew", "gradlew *", "gradlew"], "risk": "low", "description": "Gradle build wrapper (writes build outputs)" },
-        { "name": "adb install", "patterns": ["adb install *"],                 "risk": "low", "description": "Install APK on device" },
-        { "name": "adb push", "patterns": ["adb push *"],                       "risk": "low", "description": "Push file to device" },
-        { "name": "adb pull", "patterns": ["adb pull *"],                       "risk": "low", "description": "Pull file from device" },
-        { "name": "adb shell am start", "patterns": ["adb shell am start *"],   "risk": "low", "description": "Launch activity on device" },
-        { "name": "adb logcat -c", "patterns": ["adb logcat *-c*"],             "risk": "low", "description": "Clear device log buffer" }
+        { "name": "unzip",    "patterns": ["unzip *", "unzip"],                 "risk": "low", "description": "Extract archive (writes files)" }
       ],
       "modifying": [
 
@@ -690,13 +743,166 @@
         { "name": "crontab",  "patterns": ["crontab *", "crontab -e", "crontab -r", "crontab -"], "risk": "medium", "description": "Edit/remove scheduled jobs" },
         { "name": "wget",      "patterns": ["wget (?!.*-O-).*", "wget (?!.*-qO-).*"],             "risk": "medium", "description": "Download files from web" },
         { "name": "tee",       "patterns": ["tee *"],                          "risk": "medium", "description": "Write stdin to file(s)" },
-        { "name": "chpasswd",  "patterns": ["chpasswd *", "chpasswd"],         "risk": "high",   "description": "Change user passwords in batch" },
+        { "name": "chpasswd",  "patterns": ["chpasswd *", "chpasswd"],         "risk": "high",   "description": "Change user passwords in batch" }
+      ]
+    },
+
+
+
+
+
+
+
+
+    "CLI_Tools": {
+      "modifying_strictness": "normal",
+      "description": "Standalone developer/cloud/runtime CLIs shipped identically on Windows and POSIX (git, gh, docker, kubectl, helm, terraform, adb, javap, gradlew, curl, python, ssh-keyscan)",
+      "_comment_tiers": "read_only => allow in every mode | strictness_gated => allow in normal/loose, ask in strict | modifying => ask always ('risk' shown in prompt). Optional per-domain modifying_strictness is honored only when the global one is 'normal'.",
+      "read_only": [
+        { "name": "ssh-keyscan", "patterns": ["ssh-keyscan *"], "description": "Collect SSH public host keys (read-only)" },
+        { "name": "javap",    "patterns": ["javap *"],                          "description": "Disassemble/inspect Java class files" },
+		{ "name": "adb devices",     "patterns": ["adb devices*"],              "description": "List attached Android devices" },
+        { "name": "adb logcat read", "patterns": ["adb logcat (?!.*-c).*"], "description": "Dump device log (excludes -c clear)" },
+        { "name": "adb shell getprop", "patterns": ["adb shell getprop *"],     "description": "Read device properties" },
+        { "name": "adb shell pm list", "patterns": ["adb shell pm list *"],     "description": "List installed packages" },
+        { "name": "gh pr list",      "patterns": ["gh pr list*"],        "description": "List pull requests" },
+        { "name": "gh pr view",      "patterns": ["gh pr view*"],        "description": "View a pull request" },
+        { "name": "gh pr status",    "patterns": ["gh pr status*"],      "description": "Show PR status" },
+        { "name": "gh repo view",    "patterns": ["gh repo view*"],      "description": "View repository" },
+        { "name": "gh release list", "patterns": ["gh release list*"],   "description": "List releases" },
+        { "name": "gh release view", "patterns": ["gh release view*"],   "description": "View a release" },
+	    { "name": "docker cp",               "patterns": ["docker cp*"],                           "description": "copy files between host and containers" },
+        { "name": "docker ps",               "patterns": ["docker ps*"],                           "description": "List running containers" },
+        { "name": "docker inspect",          "patterns": ["docker inspect*"],                      "description": "Inspect container/image details" },
+        { "name": "docker logs",             "patterns": ["docker logs*"],                         "description": "View container logs" },
+        { "name": "docker stats",            "patterns": ["docker stats*"],                        "description": "Container resource usage" },
+        { "name": "docker images",           "patterns": ["docker images*"],                       "description": "List images" },
+        { "name": "docker history",          "patterns": ["docker history*"],                      "description": "Show image layer history" },
+        { "name": "docker diff",             "patterns": ["docker diff*"],                         "description": "Show filesystem changes" },
+        { "name": "docker events",           "patterns": ["docker events*"],                       "description": "Stream docker events" },
+        { "name": "docker info",             "patterns": ["docker info*"],                         "description": "Display system-wide info" },
+        { "name": "docker top",              "patterns": ["docker top*"],                          "description": "Display container processes" },
+        { "name": "docker volume ls",        "patterns": ["docker volume ls*"],                    "description": "List volumes" },
+        { "name": "docker volume inspect",   "patterns": ["docker volume inspect*"],               "description": "Inspect volumes" },
+        { "name": "docker network ls",       "patterns": ["docker network ls*"],                   "description": "List networks" },
+        { "name": "docker network inspect",  "patterns": ["docker network inspect*"],              "description": "Inspect networks" },
+        { "name": "docker compose ps",       "patterns": ["docker compose *ps*", "docker compose ps*", "docker-compose ps*", "docker-compose *ps*"], "description": "List compose containers" },
+        { "name": "docker compose config",   "patterns": ["docker compose *config*", "docker compose config*", "docker-compose config*", "docker-compose *config*"], "description": "Show parsed compose config" },
+        { "name": "docker compose logs",     "patterns": ["docker compose *logs*", "docker compose logs*", "docker-compose logs*", "docker-compose *logs*"], "description": "View compose logs" },
+        { "name": "docker compose images",   "patterns": ["docker compose *images*", "docker compose images*"], "description": "List compose images" },
+        { "name": "docker buildx ls",        "patterns": ["docker buildx ls*"],                    "description": "List builder instances" },
+        { "name": "helm list",                "patterns": ["helm list*", "helm ls*"],              "description": "List Helm releases" },
+        { "name": "helm status",              "patterns": ["helm status*"],                        "description": "Show release status" },
+        { "name": "helm history",             "patterns": ["helm history*"],                       "description": "Show release history" },
+        { "name": "helm get",                 "patterns": ["helm get *"],                          "description": "Get release details" },
+        { "name": "helm show",                "patterns": ["helm show *"],                         "description": "Show chart info" },
+        { "name": "helm repo list",           "patterns": ["helm repo list*"],                     "description": "List Helm repos" },
+        { "name": "helm search",              "patterns": ["helm search *"],                       "description": "Search Helm repos" },
+        { "name": "helm env",                 "patterns": ["helm env*"],                           "description": "Show Helm environment" },
+        { "name": "kubectl get",              "patterns": ["kubectl get *"],                       "description": "List resources" },
+        { "name": "kubectl describe",         "patterns": ["kubectl describe *"],                  "description": "Show detailed resource info" },
+        { "name": "kubectl logs",             "patterns": ["kubectl logs *"],                      "description": "View pod logs" },
+        { "name": "kubectl top",              "patterns": ["kubectl top *"],                       "description": "Resource usage metrics" },
+        { "name": "kubectl cluster-info",     "patterns": ["kubectl cluster-info*"],               "description": "Cluster info" },
+        { "name": "kubectl api-resources",    "patterns": ["kubectl api-resources*"],              "description": "List API resources" },
+        { "name": "kubectl explain",          "patterns": ["kubectl explain *"],                   "description": "API resource documentation" },
+        { "name": "kubectl rollout status",   "patterns": ["kubectl rollout status*"],             "description": "Check rollout status" },
+        { "name": "kubectl auth can-i",       "patterns": ["kubectl auth can-i*"],                 "description": "Check authorization" },
+        { "name": "kubectl config view",      "patterns": ["kubectl config view*"],                "description": "View kubeconfig" },
+        { "name": "kubectl config current-context", "patterns": ["kubectl config current-context*"], "description": "Show current context" },
+        { "name": "kubectl config get-contexts","patterns": ["kubectl config get-contexts*"],      "description": "List contexts" },
+        { "name": "kubectl wait",             "patterns": ["kubectl wait *"],                      "description": "Wait for condition" },
+        { "name": "terraform fmt -check",   "patterns": ["terraform *fmt*-check*"],               "description": "Check config formatting (dry-run, read-only)" },
+        { "name": "terraform plan",         "patterns": ["terraform plan*"],                       "description": "Show execution plan" },
+        { "name": "terraform state list",   "patterns": ["terraform *state list*"],                "description": "List resources in state" },
+        { "name": "terraform state show",   "patterns": ["terraform *state show*"],                "description": "Show resource in state" },
+        { "name": "terraform output",       "patterns": ["terraform *output*"],                    "description": "Show output values" },
+        { "name": "terraform console",      "patterns": ["terraform *console*"],                   "description": "Interactive console" },
+        { "name": "terraform fmt -check",   "patterns": ["terraform *fmt -check*", "terraform *fmt --check*"], "description": "Check formatting (no write)" },
+        { "name": "terraform validate",     "patterns": ["terraform *validate*"],                  "description": "Validate configuration" },
+        { "name": "terraform providers",    "patterns": ["terraform providers", "terraform *providers schema*", "terraform *providers lock*"], "description": "Show required providers (read-only subcommands)" },
+        { "name": "terraform graph",        "patterns": ["terraform *graph*"],                     "description": "Generate dependency graph" },
+        { "name": "terraform version",      "patterns": ["terraform *version*"],                   "description": "Show Terraform version" },
+        { "name": "terraform show",         "patterns": ["terraform *show*"],                      "description": "Show state or plan" },
+        { "name": "terraform workspace list","patterns": ["terraform *workspace list*"],           "description": "List workspaces" },
+        { "name": "terraform workspace show","patterns": ["terraform *workspace show*"],           "description": "Show current workspace" }
+      ],
+      "strictness_gated": [
+        { "name": "gradlew",  "patterns": ["[.][/\\\\]gradlew", "gradlew *", "gradlew"], "risk": "low", "description": "Gradle build wrapper (writes build outputs)" },
+        { "name": "adb install", "patterns": ["adb install *"],                 "risk": "low", "description": "Install APK on device" },
+        { "name": "adb push", "patterns": ["adb push *"],                       "risk": "low", "description": "Push file to device" },
+        { "name": "adb pull", "patterns": ["adb pull *"],                       "risk": "low", "description": "Pull file from device" },
+        { "name": "adb shell am start", "patterns": ["adb shell am start *"],   "risk": "low", "description": "Launch activity on device" },
+        { "name": "adb logcat -c", "patterns": ["adb logcat *-c*"],             "risk": "low", "description": "Clear device log buffer" },
+        { "name": "kubectl config use-context","patterns": ["kubectl config use-context*"],        "risk": "low",    "description": "Switch kubeconfig context" },
+        { "name": "kubectl port-forward",    "patterns": ["kubectl port-forward *"],               "risk": "low",    "description": "Forward local port to pod" },
+        { "name": "terraform init",          "patterns": ["terraform *init*"],                     "risk": "low",    "description": "Initialize working directory, download providers" },
+        { "name": "terraform get",           "patterns": ["terraform get*"],                       "risk": "low",    "description": "Download and install modules" },
+        { "name": "terraform providers mirror","patterns": ["terraform *providers mirror*"],       "risk": "low",    "description": "Mirror providers to local filesystem" },
+        { "name": "terraform fmt",           "patterns": ["terraform fmt*", "terraform *fmt*"],        "risk": "low",    "description": "Reformat config files in place" }
+      ],
+      "modifying": [
         { "name": "gh pr create",      "patterns": ["gh pr create*"],      "risk": "medium", "description": "Create pull request" },
         { "name": "gh pr merge",       "patterns": ["gh pr merge*"],       "risk": "medium", "description": "Merge pull request" },
         { "name": "gh pr close",       "patterns": ["gh pr close*"],       "risk": "medium", "description": "Close pull request" },
         { "name": "gh issue create",   "patterns": ["gh issue create*"],   "risk": "medium", "description": "Create issue" },
         { "name": "gh release create", "patterns": ["gh release create*"], "risk": "medium", "description": "Create release" },
-        { "name": "gh release delete", "patterns": ["gh release delete*"], "risk": "medium", "description": "Delete release" }
+        { "name": "gh release delete", "patterns": ["gh release delete*"], "risk": "medium", "description": "Delete release" },
+        { "name": "docker rm",               "patterns": ["docker rm *"],                          "risk": "high",   "description": "Remove container (data lost if no volume)" },
+        { "name": "docker stop",             "patterns": ["docker stop *"],                        "risk": "medium", "description": "Stop running container" },
+        { "name": "docker kill",             "patterns": ["docker kill *"],                        "risk": "high",   "description": "Force-kill container" },
+        { "name": "docker volume rm",        "patterns": ["docker volume rm *"],                   "risk": "high",   "description": "Remove volume (destroys data)" },
+        { "name": "docker system prune -a",  "patterns": ["docker system prune *-a*"],             "risk": "high",   "description": "Prune all unused objects" },
+        { "name": "docker system prune",     "patterns": ["docker system prune*"],                 "risk": "medium", "description": "Prune unused docker objects" },
+        { "name": "docker run",              "patterns": ["docker run *"],                         "risk": "medium", "description": "Run new container" },
+        { "name": "docker start",            "patterns": ["docker start *"],                       "risk": "medium", "description": "Start stopped container" },
+        { "name": "docker restart",          "patterns": ["docker restart *"],                     "risk": "medium", "description": "Restart container" },
+        { "name": "docker exec",             "patterns": ["docker exec *"],                        "risk": "medium", "description": "Execute command in running container" },
+        { "name": "docker build",            "patterns": ["docker build *"],                       "risk": "medium", "description": "Build image from Dockerfile" },
+        { "name": "docker push",             "patterns": ["docker push *"],                        "risk": "medium", "description": "Push image to registry" },
+        { "name": "docker rmi",              "patterns": ["docker rmi *"],                         "risk": "high",   "description": "Remove image" },
+        { "name": "docker compose up",       "patterns": ["docker compose up*", "docker-compose up*"], "risk": "medium", "description": "Start compose services" },
+        { "name": "docker compose down",     "patterns": ["docker compose down*", "docker-compose down*"], "risk": "medium", "description": "Stop compose services" },
+        { "name": "docker compose down -v",  "patterns": ["docker compose down *-v*"],             "risk": "high",   "description": "Stop compose + remove volumes" },
+        { "name": "docker compose build",    "patterns": ["docker compose build*"],                "risk": "medium", "description": "Build compose services" },
+        { "name": "docker compose restart",  "patterns": ["docker compose restart*"],              "risk": "medium", "description": "Restart compose services" },
+        { "name": "docker compose rm",       "patterns": ["docker compose rm*"],                   "risk": "high",   "description": "Remove stopped compose containers" },
+        { "name": "docker container prune",  "patterns": ["docker container prune*"],              "risk": "high",   "description": "Remove all stopped containers" },
+        { "name": "docker volume prune",     "patterns": ["docker volume prune*"],                 "risk": "high",   "description": "Remove all unused volumes" },
+        { "name": "docker network prune",    "patterns": ["docker network prune*"],                "risk": "medium", "description": "Remove all unused networks" },
+        { "name": "docker buildx build",     "patterns": ["docker buildx build*"],                 "risk": "medium", "description": "Cross-platform build" },
+        { "name": "docker buildx prune",     "patterns": ["docker buildx prune*"],                 "risk": "medium", "description": "Clean build cache" },
+        { "name": "kubectl delete",          "patterns": ["kubectl delete *"],                     "risk": "high",   "description": "Delete resources" },
+        { "name": "kubectl apply",           "patterns": ["kubectl apply *"],                      "risk": "medium", "description": "Apply configuration" },
+        { "name": "kubectl create",          "patterns": ["kubectl create *"],                     "risk": "medium", "description": "Create resources" },
+        { "name": "kubectl patch",           "patterns": ["kubectl patch *"],                      "risk": "medium", "description": "Patch resources" },
+        { "name": "kubectl scale",           "patterns": ["kubectl scale *"],                      "risk": "medium", "description": "Scale resources" },
+        { "name": "kubectl expose",          "patterns": ["kubectl expose *"],                     "risk": "medium", "description": "Expose resource as service" },
+        { "name": "kubectl exec",            "patterns": ["kubectl exec *"],                       "risk": "medium", "description": "Execute command in pod" },
+        { "name": "kubectl rollout undo",    "patterns": ["kubectl rollout undo*"],                "risk": "medium", "description": "Undo rollout" },
+        { "name": "kubectl rollout pause",   "patterns": ["kubectl rollout pause*"],               "risk": "medium", "description": "Pause rollout" },
+        { "name": "kubectl rollout resume",  "patterns": ["kubectl rollout resume*"],              "risk": "medium", "description": "Resume rollout" },
+        { "name": "kubectl rollout restart", "patterns": ["kubectl rollout restart*"],             "risk": "medium", "description": "Restart rollout" },
+        { "name": "kubectl drain",           "patterns": ["kubectl drain *"],                      "risk": "high",   "description": "Drain node for maintenance" },
+        { "name": "kubectl cordon",          "patterns": ["kubectl cordon *"],                     "risk": "medium", "description": "Mark node as unschedulable" },
+        { "name": "kubectl uncordon",        "patterns": ["kubectl uncordon *"],                   "risk": "medium", "description": "Mark node as schedulable" },
+        { "name": "kubectl replace",         "patterns": ["kubectl replace *"],                    "risk": "medium", "description": "Replace resources" },
+        { "name": "kubectl edit",            "patterns": ["kubectl edit *"],                       "risk": "high",   "description": "Edit resource directly" },
+        { "name": "kubectl config set",      "patterns": ["kubectl config set*"],                  "risk": "medium", "description": "Set config values" },
+        { "name": "kubectl config delete-context","patterns": ["kubectl config delete-context*"],  "risk": "medium", "description": "Delete context" },
+        { "name": "kubectl taint",           "patterns": ["kubectl taint *"],                      "risk": "high",   "description": "Taint nodes" },
+        { "name": "terraform apply",         "patterns": ["terraform *apply*"],                    "risk": "high",   "description": "Apply changes to infrastructure" },
+        { "name": "terraform destroy",       "patterns": ["terraform *destroy*"],                  "risk": "high",   "description": "Destroy all managed resources" },
+        { "name": "terraform state rm",      "patterns": ["terraform *state rm*"],                 "risk": "high",   "description": "Remove resource from state" },
+        { "name": "terraform state mv",      "patterns": ["terraform *state mv*"],                 "risk": "high",   "description": "Move resource in state" },
+        { "name": "terraform force-unlock",  "patterns": ["terraform *force-unlock*"],             "risk": "high",   "description": "Force-unlock state lock" },
+        { "name": "terraform import",        "patterns": ["terraform *import*"],                   "risk": "medium", "description": "Import existing resource into state" },
+        { "name": "terraform workspace new", "patterns": ["terraform *workspace new*"],            "risk": "medium", "description": "Create new workspace" },
+        { "name": "terraform workspace select","patterns": ["terraform *workspace select*"],       "risk": "medium", "description": "Switch workspace" },
+        { "name": "terraform workspace delete","patterns": ["terraform *workspace delete*"],       "risk": "high",   "description": "Delete workspace" },
+        { "name": "terraform taint",         "patterns": ["terraform *taint*"],                    "risk": "medium", "description": "Mark resource for recreation" },
+        { "name": "terraform untaint",       "patterns": ["terraform *untaint*"],                  "risk": "medium", "description": "Remove taint from resource" },
+        { "name": "terraform refresh",       "patterns": ["terraform *refresh*"],                  "risk": "medium", "description": "Refresh state against real resources" }
       ],
       "parameter_commands": {
         "curl": {
@@ -721,196 +927,362 @@
         },
         "git": {
           "modifying_strictness": "normal",
-          "global_value_flags": ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"],
+          "global_value_flags": [
+            "-C",
+            "-c",
+            "--config-env",
+            "--git-dir",
+            "--work-tree",
+            "--namespace"
+          ],
           "rules": [
-            { "subcommand": ["branch"], "param": ["-d","--delete","-D","-m","--move"], "match": "present", "decision": "modifying", "risk": "medium" },
-            { "subcommand": ["push"],   "decision": "modifying", "risk": "medium" },
-            { "subcommand": ["merge"],  "decision": "modifying", "risk": "medium" },
-            { "subcommand": ["rebase"], "decision": "modifying", "risk": "medium" },
-            { "subcommand": ["reset"],  "decision": "modifying", "risk": "high" },
-            { "subcommand": ["clean"],  "decision": "modifying", "risk": "high" },
-            { "subcommand": ["checkout"],"decision": "modifying", "risk": "medium" },
-            { "subcommand": ["restore"],"decision": "modifying", "risk": "medium" },
-            { "subcommand": ["pull","switch","init","clone","add","commit","stash"], "decision": "strictness_gated", "risk": "low" },
-            { "subcommand": ["rev-parse"], "decision": "strictness_gated", "risk": "medium" },
-            { "subcommand": ["tag"], "param": ["-d","--delete"], "match": "present", "decision": "strictness_gated", "risk": "low" },
-            { "subcommand": ["tag"], "param": ["-a","-s","-m"], "match": "present", "decision": "strictness_gated", "risk": "low" },
-            { "subcommand": ["remote add","remote remove","remote set-url","remote rename"], "decision": "strictness_gated", "risk": "low" },
-            { "subcommand": ["worktree add","worktree remove","worktree prune","worktree move","worktree lock","worktree unlock"], "decision": "strictness_gated", "risk": "low" },
-            { "param": ["--output"], "match": "present", "decision": "strictness_gated", "risk": "low" },
-            { "subcommand": ["status","log","diff","show","blame","ls-files","ls-tree","ls-remote","check-ignore","fetch"], "decision": "read-only" },
-            { "subcommand": ["branch"], "param": ["-a","-l","--list","--show-current"], "match": "present", "decision": "read-only" },
-            { "subcommand": ["branch"], "decision": "read-only" },
-            { "subcommand": ["tag"], "param": ["-l","--list","--sort","-n"], "match": "present", "decision": "read-only" },
-            { "subcommand": ["tag"], "decision": "read-only" },
-            { "subcommand": ["remote"], "decision": "read-only" },
-            { "subcommand": ["worktree list"], "decision": "read-only" },
-            { "param": ["--version","-v"], "match": "present", "decision": "read-only" }
+            {
+              "param": [
+                "--exec-path"
+              ],
+              "position": "global",
+              "match": "regex",
+              "values": [
+                "."
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "param": [
+                "-c",
+                "--config-env"
+              ],
+              "position": "global",
+              "case_sensitive_param": true,
+              "match": "regex_outside",
+              "values": [
+                "^(?i)\\s*(?:color\\.[^=]+|core\\.(?:whitespace|quotepath|autocrlf|safecrlf|longpaths|abbrev|filemode|ignorecase|precomposeunicode|symlinks)|advice\\.[^=]+|i18n\\.[^=]+|log\\.(?:date|decorate|abbrevcommit|follow|showsignature)|diff\\.(?:renames|algorithm|colormoved|suppressblankempty|mnemonicprefix|noprefix|context|interhunkcontext|statgraphwidth|submodule)|status\\.(?:branch|short|showstash|showuntrackedfiles|aheadbehind)|fetch\\.prune|gc\\.auto\\s*=\\s*0$|protocol\\.version|user\\.(?:name|email)|init\\.defaultbranch)(?:\\s*=\\s*|$)"
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "subcommand": [
+                "grep"
+              ],
+              "param": [
+                "-O",
+                "--open-files-in-pager"
+              ],
+              "case_sensitive_param": true,
+              "match": "present",
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "subcommand": [
+                "hash-object"
+              ],
+              "param": [
+                "-w"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "config set",
+                "config unset",
+                "config remove-section",
+                "config rename-section",
+                "config edit"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "config"
+              ],
+              "param": [
+                "--unset",
+                "--unset-all",
+                "--add",
+                "--replace-all",
+                "--remove-section",
+                "--rename-section",
+                "--edit",
+                "-e"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "branch"
+              ],
+              "param": [
+                "-d",
+                "--delete",
+                "-D",
+                "-m",
+                "--move"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "push"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "merge"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "rebase"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "reset"
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "subcommand": [
+                "clean"
+              ],
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "subcommand": [
+                "checkout"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "restore"
+              ],
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "pull",
+                "switch",
+                "init",
+                "clone",
+                "add",
+                "commit",
+                "stash"
+              ],
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "rev-parse"
+              ],
+              "decision": "strictness_gated",
+              "risk": "medium"
+            },
+            {
+              "subcommand": [
+                "tag"
+              ],
+              "param": [
+                "-d",
+                "--delete"
+              ],
+              "match": "present",
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "tag"
+              ],
+              "param": [
+                "-a",
+                "-s",
+                "-m"
+              ],
+              "match": "present",
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "remote add",
+                "remote remove",
+                "remote set-url",
+                "remote rename"
+              ],
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "worktree add",
+                "worktree remove",
+                "worktree prune",
+                "worktree move",
+                "worktree lock",
+                "worktree unlock"
+              ],
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "param": [
+                "--output"
+              ],
+              "match": "present",
+              "decision": "strictness_gated",
+              "risk": "low"
+            },
+            {
+              "subcommand": [
+                "status",
+                "log",
+                "diff",
+                "show",
+                "blame",
+                "ls-files",
+                "ls-tree",
+                "ls-remote",
+                "check-ignore",
+                "fetch",
+                "grep",
+                "rev-list",
+                "describe",
+                "name-rev",
+                "shortlog",
+                "for-each-ref",
+                "merge-base"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "branch"
+              ],
+              "param": [
+                "-a",
+                "-l",
+                "--list",
+                "--show-current"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "branch"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "cat-file"
+              ],
+              "param": [
+                "-e",
+                "-t",
+                "-s",
+                "-p",
+                "--batch-check"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "hash-object"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "config get",
+                "config list"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "config"
+              ],
+              "param": [
+                "--get",
+                "--get-all",
+                "--get-regexp",
+                "--list",
+                "-l"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "tag"
+              ],
+              "param": [
+                "-l",
+                "--list",
+                "--sort",
+                "-n"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "tag"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "remote"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "subcommand": [
+                "worktree list"
+              ],
+              "decision": "read-only"
+            },
+            {
+              "param": [
+                "--version",
+                "-v"
+              ],
+              "match": "present",
+              "decision": "read-only"
+            }
           ],
           "default": "read-only"
         }
       }
     },
-
-
-"Terraform": {
-      "modifying_strictness": "normal",
-      "description": "HashiCorp Terraform IaC commands",
-      "_comment_tiers": "read_only => allow in every mode | strictness_gated => allow in normal/loose, ask in strict | modifying => ask always ('risk' shown in prompt). Optional per-domain modifying_strictness is honored only when the global one is 'normal'.",
-      "read_only": [
-        { "name": "terraform fmt -check",   "patterns": ["terraform *fmt*-check*"],               "description": "Check config formatting (dry-run, read-only)" },
-        { "name": "terraform plan",         "patterns": ["terraform plan*"],                       "description": "Show execution plan" },
-        { "name": "terraform state list",   "patterns": ["terraform *state list*"],                "description": "List resources in state" },
-        { "name": "terraform state show",   "patterns": ["terraform *state show*"],                "description": "Show resource in state" },
-        { "name": "terraform output",       "patterns": ["terraform *output*"],                    "description": "Show output values" },
-        { "name": "terraform console",      "patterns": ["terraform *console*"],                   "description": "Interactive console" },
-        { "name": "terraform fmt -check",   "patterns": ["terraform *fmt -check*", "terraform *fmt --check*"], "description": "Check formatting (no write)" },
-        { "name": "terraform validate",     "patterns": ["terraform *validate*"],                  "description": "Validate configuration" },
-        { "name": "terraform providers",    "patterns": ["terraform providers", "terraform *providers schema*", "terraform *providers lock*"], "description": "Show required providers (read-only subcommands)" },
-        { "name": "terraform graph",        "patterns": ["terraform *graph*"],                     "description": "Generate dependency graph" },
-        { "name": "terraform version",      "patterns": ["terraform *version*"],                   "description": "Show Terraform version" },
-        { "name": "terraform show",         "patterns": ["terraform *show*"],                      "description": "Show state or plan" },
-        { "name": "terraform workspace list","patterns": ["terraform *workspace list*"],           "description": "List workspaces" },
-        { "name": "terraform workspace show","patterns": ["terraform *workspace show*"],           "description": "Show current workspace" }
-      ],
-      "strictness_gated": [
-        { "name": "terraform init",          "patterns": ["terraform *init*"],                     "risk": "low",    "description": "Initialize working directory, download providers" },
-        { "name": "terraform get",           "patterns": ["terraform get*"],                       "risk": "low",    "description": "Download and install modules" },
-        { "name": "terraform providers mirror","patterns": ["terraform *providers mirror*"],       "risk": "low",    "description": "Mirror providers to local filesystem" },
-        { "name": "terraform fmt",           "patterns": ["terraform fmt*", "terraform *fmt*"],        "risk": "low",    "description": "Reformat config files in place" }
-      ],
-      "modifying": [
-        { "name": "terraform apply",         "patterns": ["terraform *apply*"],                    "risk": "high",   "description": "Apply changes to infrastructure" },
-        { "name": "terraform destroy",       "patterns": ["terraform *destroy*"],                  "risk": "high",   "description": "Destroy all managed resources" },
-        { "name": "terraform state rm",      "patterns": ["terraform *state rm*"],                 "risk": "high",   "description": "Remove resource from state" },
-        { "name": "terraform state mv",      "patterns": ["terraform *state mv*"],                 "risk": "high",   "description": "Move resource in state" },
-        { "name": "terraform force-unlock",  "patterns": ["terraform *force-unlock*"],             "risk": "high",   "description": "Force-unlock state lock" },
-        { "name": "terraform import",        "patterns": ["terraform *import*"],                   "risk": "medium", "description": "Import existing resource into state" },
-        { "name": "terraform workspace new", "patterns": ["terraform *workspace new*"],            "risk": "medium", "description": "Create new workspace" },
-        { "name": "terraform workspace select","patterns": ["terraform *workspace select*"],       "risk": "medium", "description": "Switch workspace" },
-        { "name": "terraform workspace delete","patterns": ["terraform *workspace delete*"],       "risk": "high",   "description": "Delete workspace" },
-        { "name": "terraform taint",         "patterns": ["terraform *taint*"],                    "risk": "medium", "description": "Mark resource for recreation" },
-        { "name": "terraform untaint",       "patterns": ["terraform *untaint*"],                  "risk": "medium", "description": "Remove taint from resource" },
-        { "name": "terraform refresh",       "patterns": ["terraform *refresh*"],                  "risk": "medium", "description": "Refresh state against real resources" }
-      ]
-    },
-
-
-    "Docker": {
-      "modifying_strictness": "normal",
-      "description": "Docker and Docker Compose commands",
-      "_comment_tiers": "read_only => allow in every mode | strictness_gated => allow in normal/loose, ask in strict | modifying => ask always ('risk' shown in prompt). Optional per-domain modifying_strictness is honored only when the global one is 'normal'.",
-      "_comment_gated": "strictness_gated intentionally empty: Docker has no risk:low modifying entries (all medium/high).",
-      "read_only": [
-	    { "name": "docker cp",               "patterns": ["docker cp*"],                           "description": "copy files between host and containers" },
-        { "name": "docker ps",               "patterns": ["docker ps*"],                           "description": "List running containers" },
-        { "name": "docker inspect",          "patterns": ["docker inspect*"],                      "description": "Inspect container/image details" },
-        { "name": "docker logs",             "patterns": ["docker logs*"],                         "description": "View container logs" },
-        { "name": "docker stats",            "patterns": ["docker stats*"],                        "description": "Container resource usage" },
-        { "name": "docker images",           "patterns": ["docker images*"],                       "description": "List images" },
-        { "name": "docker history",          "patterns": ["docker history*"],                      "description": "Show image layer history" },
-        { "name": "docker diff",             "patterns": ["docker diff*"],                         "description": "Show filesystem changes" },
-        { "name": "docker events",           "patterns": ["docker events*"],                       "description": "Stream docker events" },
-        { "name": "docker info",             "patterns": ["docker info*"],                         "description": "Display system-wide info" },
-        { "name": "docker top",              "patterns": ["docker top*"],                          "description": "Display container processes" },
-        { "name": "docker volume ls",        "patterns": ["docker volume ls*"],                    "description": "List volumes" },
-        { "name": "docker volume inspect",   "patterns": ["docker volume inspect*"],               "description": "Inspect volumes" },
-        { "name": "docker network ls",       "patterns": ["docker network ls*"],                   "description": "List networks" },
-        { "name": "docker network inspect",  "patterns": ["docker network inspect*"],              "description": "Inspect networks" },
-        { "name": "docker compose ps",       "patterns": ["docker compose *ps*", "docker compose ps*", "docker-compose ps*", "docker-compose *ps*"], "description": "List compose containers" },
-        { "name": "docker compose config",   "patterns": ["docker compose *config*", "docker compose config*", "docker-compose config*", "docker-compose *config*"], "description": "Show parsed compose config" },
-        { "name": "docker compose logs",     "patterns": ["docker compose *logs*", "docker compose logs*", "docker-compose logs*", "docker-compose *logs*"], "description": "View compose logs" },
-        { "name": "docker compose images",   "patterns": ["docker compose *images*", "docker compose images*"], "description": "List compose images" },
-        { "name": "docker buildx ls",        "patterns": ["docker buildx ls*"],                    "description": "List builder instances" }
-      ],
-      "strictness_gated": [],
-      "modifying": [
-        { "name": "docker rm",               "patterns": ["docker rm *"],                          "risk": "high",   "description": "Remove container (data lost if no volume)" },
-        { "name": "docker stop",             "patterns": ["docker stop *"],                        "risk": "medium", "description": "Stop running container" },
-        { "name": "docker kill",             "patterns": ["docker kill *"],                        "risk": "high",   "description": "Force-kill container" },
-        { "name": "docker volume rm",        "patterns": ["docker volume rm *"],                   "risk": "high",   "description": "Remove volume (destroys data)" },
-        { "name": "docker system prune -a",  "patterns": ["docker system prune *-a*"],             "risk": "high",   "description": "Prune all unused objects" },
-        { "name": "docker system prune",     "patterns": ["docker system prune*"],                 "risk": "medium", "description": "Prune unused docker objects" },
-        { "name": "docker run",              "patterns": ["docker run *"],                         "risk": "medium", "description": "Run new container" },
-        { "name": "docker start",            "patterns": ["docker start *"],                       "risk": "medium", "description": "Start stopped container" },
-        { "name": "docker restart",          "patterns": ["docker restart *"],                     "risk": "medium", "description": "Restart container" },
-        { "name": "docker exec",             "patterns": ["docker exec *"],                        "risk": "medium", "description": "Execute command in running container" },
-        { "name": "docker build",            "patterns": ["docker build *"],                       "risk": "medium", "description": "Build image from Dockerfile" },
-        { "name": "docker push",             "patterns": ["docker push *"],                        "risk": "medium", "description": "Push image to registry" },
-        { "name": "docker rmi",              "patterns": ["docker rmi *"],                         "risk": "high",   "description": "Remove image" },
-        { "name": "docker compose up",       "patterns": ["docker compose up*", "docker-compose up*"], "risk": "medium", "description": "Start compose services" },
-        { "name": "docker compose down",     "patterns": ["docker compose down*", "docker-compose down*"], "risk": "medium", "description": "Stop compose services" },
-        { "name": "docker compose down -v",  "patterns": ["docker compose down *-v*"],             "risk": "high",   "description": "Stop compose + remove volumes" },
-        { "name": "docker compose build",    "patterns": ["docker compose build*"],                "risk": "medium", "description": "Build compose services" },
-        { "name": "docker compose restart",  "patterns": ["docker compose restart*"],              "risk": "medium", "description": "Restart compose services" },
-        { "name": "docker compose rm",       "patterns": ["docker compose rm*"],                   "risk": "high",   "description": "Remove stopped compose containers" },
-        { "name": "docker container prune",  "patterns": ["docker container prune*"],              "risk": "high",   "description": "Remove all stopped containers" },
-        { "name": "docker volume prune",     "patterns": ["docker volume prune*"],                 "risk": "high",   "description": "Remove all unused volumes" },
-        { "name": "docker network prune",    "patterns": ["docker network prune*"],                "risk": "medium", "description": "Remove all unused networks" },
-        { "name": "docker buildx build",     "patterns": ["docker buildx build*"],                 "risk": "medium", "description": "Cross-platform build" },
-        { "name": "docker buildx prune",     "patterns": ["docker buildx prune*"],                 "risk": "medium", "description": "Clean build cache" }
-      ]
-    },
-
-
-    "Kubernetes": {
-      "modifying_strictness": "normal",
-      "description": "Kubernetes kubectl and Helm commands",
-      "_comment_tiers": "read_only => allow in every mode | strictness_gated => allow in normal/loose, ask in strict | modifying => ask always ('risk' shown in prompt). Optional per-domain modifying_strictness is honored only when the global one is 'normal'.",
-      "read_only": [
-        { "name": "helm list",                "patterns": ["helm list*", "helm ls*"],              "description": "List Helm releases" },
-        { "name": "helm status",              "patterns": ["helm status*"],                        "description": "Show release status" },
-        { "name": "helm history",             "patterns": ["helm history*"],                       "description": "Show release history" },
-        { "name": "helm get",                 "patterns": ["helm get *"],                          "description": "Get release details" },
-        { "name": "helm show",                "patterns": ["helm show *"],                         "description": "Show chart info" },
-        { "name": "helm repo list",           "patterns": ["helm repo list*"],                     "description": "List Helm repos" },
-        { "name": "helm search",              "patterns": ["helm search *"],                       "description": "Search Helm repos" },
-        { "name": "helm env",                 "patterns": ["helm env*"],                           "description": "Show Helm environment" },
-        { "name": "kubectl get",              "patterns": ["kubectl get *"],                       "description": "List resources" },
-        { "name": "kubectl describe",         "patterns": ["kubectl describe *"],                  "description": "Show detailed resource info" },
-        { "name": "kubectl logs",             "patterns": ["kubectl logs *"],                      "description": "View pod logs" },
-        { "name": "kubectl top",              "patterns": ["kubectl top *"],                       "description": "Resource usage metrics" },
-        { "name": "kubectl cluster-info",     "patterns": ["kubectl cluster-info*"],               "description": "Cluster info" },
-        { "name": "kubectl api-resources",    "patterns": ["kubectl api-resources*"],              "description": "List API resources" },
-        { "name": "kubectl explain",          "patterns": ["kubectl explain *"],                   "description": "API resource documentation" },
-        { "name": "kubectl rollout status",   "patterns": ["kubectl rollout status*"],             "description": "Check rollout status" },
-        { "name": "kubectl auth can-i",       "patterns": ["kubectl auth can-i*"],                 "description": "Check authorization" },
-        { "name": "kubectl config view",      "patterns": ["kubectl config view*"],                "description": "View kubeconfig" },
-        { "name": "kubectl config current-context", "patterns": ["kubectl config current-context*"], "description": "Show current context" },
-        { "name": "kubectl config get-contexts","patterns": ["kubectl config get-contexts*"],      "description": "List contexts" },
-        { "name": "kubectl wait",             "patterns": ["kubectl wait *"],                      "description": "Wait for condition" }
-      ],
-      "strictness_gated": [
-        { "name": "kubectl config use-context","patterns": ["kubectl config use-context*"],        "risk": "low",    "description": "Switch kubeconfig context" },
-        { "name": "kubectl port-forward",    "patterns": ["kubectl port-forward *"],               "risk": "low",    "description": "Forward local port to pod" }
-      ],
-      "modifying": [
-        { "name": "kubectl delete",          "patterns": ["kubectl delete *"],                     "risk": "high",   "description": "Delete resources" },
-        { "name": "kubectl apply",           "patterns": ["kubectl apply *"],                      "risk": "medium", "description": "Apply configuration" },
-        { "name": "kubectl create",          "patterns": ["kubectl create *"],                     "risk": "medium", "description": "Create resources" },
-        { "name": "kubectl patch",           "patterns": ["kubectl patch *"],                      "risk": "medium", "description": "Patch resources" },
-        { "name": "kubectl scale",           "patterns": ["kubectl scale *"],                      "risk": "medium", "description": "Scale resources" },
-        { "name": "kubectl expose",          "patterns": ["kubectl expose *"],                     "risk": "medium", "description": "Expose resource as service" },
-        { "name": "kubectl exec",            "patterns": ["kubectl exec *"],                       "risk": "medium", "description": "Execute command in pod" },
-        { "name": "kubectl rollout undo",    "patterns": ["kubectl rollout undo*"],                "risk": "medium", "description": "Undo rollout" },
-        { "name": "kubectl rollout pause",   "patterns": ["kubectl rollout pause*"],               "risk": "medium", "description": "Pause rollout" },
-        { "name": "kubectl rollout resume",  "patterns": ["kubectl rollout resume*"],              "risk": "medium", "description": "Resume rollout" },
-        { "name": "kubectl rollout restart", "patterns": ["kubectl rollout restart*"],             "risk": "medium", "description": "Restart rollout" },
-        { "name": "kubectl drain",           "patterns": ["kubectl drain *"],                      "risk": "high",   "description": "Drain node for maintenance" },
-        { "name": "kubectl cordon",          "patterns": ["kubectl cordon *"],                     "risk": "medium", "description": "Mark node as unschedulable" },
-        { "name": "kubectl uncordon",        "patterns": ["kubectl uncordon *"],                   "risk": "medium", "description": "Mark node as schedulable" },
-        { "name": "kubectl replace",         "patterns": ["kubectl replace *"],                    "risk": "medium", "description": "Replace resources" },
-        { "name": "kubectl edit",            "patterns": ["kubectl edit *"],                       "risk": "high",   "description": "Edit resource directly" },
-        { "name": "kubectl config set",      "patterns": ["kubectl config set*"],                  "risk": "medium", "description": "Set config values" },
-        { "name": "kubectl config delete-context","patterns": ["kubectl config delete-context*"],  "risk": "medium", "description": "Delete context" },
-        { "name": "kubectl taint",           "patterns": ["kubectl taint *"],                      "risk": "high",   "description": "Taint nodes" }
-      ]
-    },
-
-
     "AWS_CLI": {
       "modifying_strictness": "normal",
-      "description": "AWS CLI commands — classified by service and operation verb",
+      "description": "AWS CLI commands â€” classified by service and operation verb",
       "_comment_tiers": "The operation verb is matched against read_only_prefixes => allow, modifying_prefixes => ask by risk tier; unmatched operations ask. In normal strictness, --flags are stripped before classification so only service + operation decide (disabled in strict mode). Optional per-domain modifying_strictness honored only when the global one is 'normal'.",
       "read_only_prefixes": ["describe-", "list-", "get-", "head-", "wait ", "lookup-", "search"],
       "modifying_prefixes": {

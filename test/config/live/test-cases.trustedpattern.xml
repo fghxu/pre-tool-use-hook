@@ -3,11 +3,15 @@
      refresh with Sync-Fixtures.ps1) with -Cwd C:\git\repo.
      NOTE (all-gated live config): Set-Content to a system path ALLOWS in normal mode
      (gated cmdlet; cmdlet args are not path-checked) — see TP-CmdPaths. Strict mode still asks.
-     NOTE (2026-08-26 tool gate): Write/Edit/MultiEdit/NotebookEdit moved to
-     strictness_gated_tool_name in the live config -> they SKIP (allow) in normal mode
-     before path policy. These file-tool cases therefore use the still-INTERCEPTED
-     Copilot file tools (create_file, replace_string_in_file, insert_edit_into_file),
-     which exercise the SAME Resolve-PathPolicy ladder. Gated-tool skip/classify
+     NOTE (2026-08-26 tool gate; extended 2026-12-20): Write/Edit/MultiEdit/NotebookEdit
+     and (commit 6b85d4c) create_file/replace_string_in_file/multi_replace_string_in_file
+     moved to strictness_gated_tool_name in the live config -> they SKIP (allow) in normal
+     mode before path policy. The single-path Resolve-PathPolicy ladder is therefore
+     pinned here via the still-INTERCEPTED file tools (insert_edit_into_file,
+     edit_notebook_file), which exercise the SAME ladder. The multi_replace_string_in_file
+     array worst-case-wins / empty-array fail-safe extraction has no intercepted
+     equivalent, so those cases live in test-cases.trustedpattern-strict.xml (gated tools
+     DO run the full path policy under -Strictness strict). Gated-tool skip/classify
      behavior itself is pinned by test/config/tool-gate/Run-Tests.ps1. -->
 <commands>
 
@@ -39,124 +43,124 @@ done]]></copilot-command>
 
   <category-group name="TP-Write-Windows">
     <test-case expected="allow" reason="trusted: temp root" category="TP-Write-Windows">
-      <description>create_file C:\temp\notes.txt — trusted temp root</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\temp\notes.txt — trusted temp root</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\temp\\notes.txt"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="trusted: temp root any drive" category="TP-Write-Windows">
-      <description>create_file D:\temp\log.md — trusted temp root on D:</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file D:\temp\log.md — trusted temp root on D:</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"D:\\temp\\log.md"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="trusted: temp root case-tolerant" category="TP-Write-Windows">
-      <description>create_file C:\Temp\mixed.txt — root name case-tolerant</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\Temp\mixed.txt — root name case-tolerant</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Temp\\mixed.txt"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="CWD rule: under current directory" category="TP-Write-Windows">
-      <description>create_file C:\git\repo\file.md — trusted project root</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\git\repo\file.md — trusted project root</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\repo\\file.md"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="CWD rule: under current directory" category="TP-Write-Windows">
-      <description>create_file c:\git\repo\file2.md — lowercase drive letter</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file c:\git\repo\file2.md — lowercase drive letter</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"c:\\git\\repo\\file2.md"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="CWD rule: under current directory" category="TP-Write-Windows">
-      <description>create_file C:\git\repo\script.ps1 — exe-guard blocks trusted shortcut; zero-command fallback allows (pinned behavior inside writable root)</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\git\repo\script.ps1 — exe-guard blocks trusted shortcut; zero-command fallback allows (pinned behavior inside writable root)</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\repo\\script.ps1"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="untrusted catch-all: system dir" category="TP-Write-Windows">
-      <description>create_file C:\Windows\evil.dll — untrusted catch-all asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\Windows\evil.dll — untrusted catch-all asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Windows\\evil.dll"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="untrusted catch-all: Program Files" category="TP-Write-Windows">
-      <description>create_file C:\Program Files\app\cfg.ini — untrusted catch-all asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\Program Files\app\cfg.ini — untrusted catch-all asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Program Files\\app\\cfg.ini"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="untrusted catch-all: user profile outside roots" category="TP-Write-Windows">
-      <description>create_file C:\Users\fghxu\doc.txt — outside writable roots asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\Users\fghxu\doc.txt — outside writable roots asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Users\\fghxu\\doc.txt"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="untrusted catch-all: non-trusted drive" category="TP-Write-Windows">
-      <description>create_file D:\work\notes.txt — non-trusted drive asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file D:\work\notes.txt — non-trusted drive asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"D:\\work\\notes.txt"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="location-only: editable root, no exe guard on writes" category="TP-Write-Windows">
-      <description>create_file C:\temp\evil.exe — D4: editable root allows; execution guarded command-side</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\temp\evil.exe — D4: editable root allows; execution guarded command-side</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\temp\\evil.exe"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="trusted: forward-slash separators" category="TP-Write-Windows">
-      <description>create_file C:/temp/fwdslash.txt — forward-slash tolerant trusted root</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:/temp/fwdslash.txt — forward-slash tolerant trusted root</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:/temp/fwdslash.txt"}</tool-input-json>
     </test-case>
   </category-group>
 
   <category-group name="TP-Write-Linux">
     <test-case expected="allow" reason="trusted: /tmp root" category="TP-Write-Linux">
-      <description>create_file /tmp/scratch.txt — trusted /tmp</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file /tmp/scratch.txt — trusted /tmp</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"/tmp/scratch.txt"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="untrusted: /etc" category="TP-Write-Linux">
-      <description>create_file /etc/cron.d/evil — /etc asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file /etc/cron.d/evil — /etc asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"/etc/cron.d/evil"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="untrusted: /var" category="TP-Write-Linux">
-      <description>create_file /var/www/index.html — /var asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file /var/www/index.html — /var asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"/var/www/index.html"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="untrusted: /usr/share" category="TP-Write-Linux">
-      <description>create_file /usr/share/doc/readme.md — /usr minus bin/sbin asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file /usr/share/doc/readme.md — /usr minus bin/sbin asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"/usr/share/doc/readme.md"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="fixed: system_paths /usr asks" category="TP-Write-Linux">
-      <description>create_file /usr/bin/evil — system_paths /usr now asks (residual fixed)</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file /usr/bin/evil — system_paths /usr now asks (residual fixed)</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"/usr/bin/evil"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="editable path: /home/user/ consented in editable_paths.linux" category="TP-Write-Linux">
-      <description>create_file /home/user/notes.txt — allow (now consented via editable_paths.linux home pattern)</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file /home/user/notes.txt — allow (now consented via editable_paths.linux home pattern)</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"/home/user/notes.txt"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="untrusted: /opt" category="TP-Write-Linux">
-      <description>create_file /opt/app/config.yml — /opt asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file /opt/app/config.yml — /opt asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"/opt/app/config.yml"}</tool-input-json>
     </test-case>
   </category-group>
 
   <category-group name="TP-EditFamily">
-    <test-case expected="ask" reason="replace_string_in_file: system dir asks" category="TP-EditFamily">
-      <description>replace_string_in_file C:\Windows\sys.ini — Edit-family file tool gated</description>
-      <tool-name>replace_string_in_file</tool-name>
+    <test-case expected="ask" reason="insert_edit_into_file: system dir asks" category="TP-EditFamily">
+      <description>insert_edit_into_file C:\Windows\sys.ini — Edit-family file tool gated</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Windows\\sys.ini","oldString":"a","newString":"b"}</tool-input-json>
     </test-case>
-    <test-case expected="allow" reason="replace_string_in_file: temp root allows" category="TP-EditFamily">
-      <description>replace_string_in_file C:\temp\ok.txt — Edit-family file tool trusted</description>
-      <tool-name>replace_string_in_file</tool-name>
+    <test-case expected="allow" reason="insert_edit_into_file: temp root allows" category="TP-EditFamily">
+      <description>insert_edit_into_file C:\temp\ok.txt — Edit-family file tool trusted</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\temp\\ok.txt","oldString":"a","newString":"b"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="CWD rule: under current directory" category="TP-EditFamily">
-      <description>replace_string_in_file C:\git\repo\code.md — Edit-family file tool trusted</description>
-      <tool-name>replace_string_in_file</tool-name>
+      <description>insert_edit_into_file C:\git\repo\code.md — Edit-family file tool trusted</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\repo\\code.md","oldString":"a","newString":"b"}</tool-input-json>
     </test-case>
-    <test-case expected="ask" reason="replace_string_in_file: outside roots asks" category="TP-EditFamily">
-      <description>replace_string_in_file D:\work\x.txt — Edit-family file tool outside roots asks</description>
-      <tool-name>replace_string_in_file</tool-name>
+    <test-case expected="ask" reason="insert_edit_into_file: outside roots asks" category="TP-EditFamily">
+      <description>insert_edit_into_file D:\work\x.txt — Edit-family file tool outside roots asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"D:\\work\\x.txt","oldString":"a","newString":"b"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="insert_edit_into_file: system dir asks" category="TP-EditFamily">
@@ -187,60 +191,30 @@ done]]></copilot-command>
   </category-group>
 
   <category-group name="TP-CopilotTools">
-    <test-case expected="ask" reason="create_file: system dir asks" category="TP-CopilotTools">
-      <description>create_file C:\Windows\new.dll — Copilot file tool gated (filePath mapping)</description>
-      <tool-name>create_file</tool-name>
+    <test-case expected="ask" reason="insert_edit_into_file: system dir asks" category="TP-CopilotTools">
+      <description>insert_edit_into_file C:\Windows\new.dll — Copilot file tool gated (filePath mapping)</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Windows\\new.dll","content":"x"}</tool-input-json>
     </test-case>
-    <test-case expected="allow" reason="create_file: temp root allows" category="TP-CopilotTools">
-      <description>create_file C:\temp\ok.txt — Copilot file tool trusted</description>
-      <tool-name>create_file</tool-name>
+    <test-case expected="allow" reason="insert_edit_into_file: temp root allows" category="TP-CopilotTools">
+      <description>insert_edit_into_file C:\temp\ok.txt — Copilot file tool trusted</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\temp\\ok.txt","content":"x"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="CWD rule: under current directory" category="TP-CopilotTools">
-      <description>create_file C:\git\repo\new.md — Copilot file tool trusted</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\git\repo\new.md — Copilot file tool trusted</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\repo\\new.md","content":"x"}</tool-input-json>
     </test-case>
-    <test-case expected="ask" reason="replace_string_in_file: system dir asks" category="TP-CopilotTools">
-      <description>replace_string_in_file C:\Windows\x.ini — gated</description>
-      <tool-name>replace_string_in_file</tool-name>
+    <test-case expected="ask" reason="insert_edit_into_file: system dir asks" category="TP-CopilotTools">
+      <description>insert_edit_into_file C:\Windows\x.ini — gated</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Windows\\x.ini","oldString":"a","newString":"b"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="CWD rule: under current directory" category="TP-CopilotTools">
-      <description>replace_string_in_file C:\git\repo\x.md — trusted</description>
-      <tool-name>replace_string_in_file</tool-name>
+      <description>insert_edit_into_file C:\git\repo\x.md — trusted</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\repo\\x.md","oldString":"a","newString":"b"}</tool-input-json>
-    </test-case>
-    <test-case expected="allow" reason="multi_replace: single replacement temp root allows" category="TP-CopilotTools">
-      <description>multi_replace_string_in_file [replacements[0].filePath=C:\temp\a.txt] — real array payload, single file trusted</description>
-      <tool-name>multi_replace_string_in_file</tool-name>
-      <tool-input-json>{"replacements":[{"filePath":"C:\\temp\\a.txt","oldString":"x","newString":"y"}]}</tool-input-json>
-    </test-case>
-    <test-case expected="allow" reason="multi_replace: single replacement under CWD allows" category="TP-CopilotTools">
-      <description>multi_replace_string_in_file [replacements[0].filePath=C:\git\repo\b.md] — single file under CWD trusted</description>
-      <tool-name>multi_replace_string_in_file</tool-name>
-      <tool-input-json>{"replacements":[{"filePath":"C:\\git\\repo\\b.md","oldString":"x","newString":"y"}]}</tool-input-json>
-    </test-case>
-    <test-case expected="allow" reason="multi_replace: two replacements both under CWD allows (worst-case-wins=all allow)" category="TP-CopilotTools">
-      <description>multi_replace_string_in_file [C:\git\repo\b.md, C:\git\repo\c.md] — every path editable => allow</description>
-      <tool-name>multi_replace_string_in_file</tool-name>
-      <tool-input-json>{"replacements":[{"filePath":"C:\\git\\repo\\b.md","oldString":"x","newString":"y"},{"filePath":"C:\\git\\repo\\c.md","oldString":"x","newString":"y"}]}</tool-input-json>
-    </test-case>
-    <test-case expected="ask" reason="multi_replace: worst-case-wins, one path system dir asks" category="TP-CopilotTools">
-      <description>multi_replace_string_in_file [C:\temp\a.txt, C:\Windows\system.ini] — one system path => ask (worst-case)</description>
-      <tool-name>multi_replace_string_in_file</tool-name>
-      <tool-input-json>{"replacements":[{"filePath":"C:\\temp\\a.txt","oldString":"x","newString":"y"},{"filePath":"C:\\Windows\\system.ini","oldString":"a","newString":"b"}]}</tool-input-json>
-    </test-case>
-    <test-case expected="ask" reason="multi_replace: worst-case-wins, one path outside roots asks" category="TP-CopilotTools">
-      <description>multi_replace_string_in_file [C:\git\repo\b.md, D:\work\z.txt] — one outside-roots path => ask (worst-case)</description>
-      <tool-name>multi_replace_string_in_file</tool-name>
-      <tool-input-json>{"replacements":[{"filePath":"C:\\git\\repo\\b.md","oldString":"x","newString":"y"},{"filePath":"D:\\work\\z.txt","oldString":"a","newString":"b"}]}</tool-input-json>
-    </test-case>
-    <test-case expected="ask" reason="multi_replace: empty replacements => fail-safe ask (path not extractable)" category="TP-CopilotTools">
-      <description>multi_replace_string_in_file [replacements=[]] — no path extractable => fail-safe ask</description>
-      <tool-name>multi_replace_string_in_file</tool-name>
-      <tool-input-json>{"replacements":[]}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="insert_edit_into_file: outside roots asks" category="TP-CopilotTools">
       <description>insert_edit_into_file D:\work\x.txt — gated</description>
@@ -339,33 +313,33 @@ done]]></copilot-command>
 
   <category-group name="TP-Edge">
     <test-case expected="ask" reason="traversal guard: git root escaping to Windows" category="TP-Edge">
-      <description>create_file C:\git\..\Windows\evil.txt — traversal segment asks despite git prefix</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\git\..\Windows\evil.txt — traversal segment asks despite git prefix</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\..\\Windows\\evil.txt"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="canonicalized: resolves to C:\temp (editable)" category="TP-Edge">
-      <description>create_file C:\Windows\..\temp\ok.txt — canonicalizes to C:\temp\ok.txt (editable) allows</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\Windows\..\temp\ok.txt — canonicalizes to C:\temp\ok.txt (editable) allows</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Windows\\..\\temp\\ok.txt"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="case-tolerant: uppercase TEMP root" category="TP-Edge">
-      <description>create_file C:\TEMP\upper.txt — root name case-tolerant trusted</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\TEMP\upper.txt — root name case-tolerant trusted</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\TEMP\\upper.txt"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="spaces in path under CWD" category="TP-Edge">
-      <description>create_file C:\git\repo\space file.txt — spaces under CWD allow</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\git\repo\space file.txt — spaces under CWD allow</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\repo\\space file.txt"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="fixed: relative resolved against CWD" category="TP-Edge">
-      <description>create_file notes.txt (relative) — anchored to CWD; under-CWD allows</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file notes.txt (relative) — anchored to CWD; under-CWD allows</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"notes.txt"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="fixed: extended prefix canonicalized then system_paths" category="TP-Edge">
-      <description>create_file \\?\C:\Windows\x — prefix stripped, C:\Windows system path asks (residual fixed)</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file \\?\C:\Windows\x — prefix stripped, C:\Windows system path asks (residual fixed)</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"\\\\?\\C:\\Windows\\x"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="case-insensitive exe-guard: FILE.EXE in temp asks" category="TP-Edge">
@@ -374,36 +348,36 @@ done]]></copilot-command>
       <copilot-command><![CDATA[C:\temp\FILE.EXE]]></copilot-command>
     </test-case>
     <test-case expected="ask" reason="system_paths: exe write into system dir asks" category="TP-Edge">
-      <description>create_file C:\Windows\notepad.exe — system_paths asks (path-branch, not exe pattern)</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\Windows\notepad.exe — system_paths asks (path-branch, not exe pattern)</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\Windows\\notepad.exe"}</tool-input-json>
     </test-case>
   </category-group>
 
   <category-group name="TP-PathBranch">
     <test-case expected="ask" reason="D5: other project outside CWD asks" category="TP-PathBranch">
-      <description>create_file C:\git\other-project\x.md — not under CWD, not editable; default-ask</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\git\other-project\x.md — not under CWD, not editable; default-ask</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\other-project\\x.md"}</tool-input-json>
     </test-case>
-    <test-case expected="ask" reason="D5: other project via replace_string_in_file asks" category="TP-PathBranch">
-      <description>replace_string_in_file C:\git\other-project\x.md — other project asks</description>
-      <tool-name>replace_string_in_file</tool-name>
+    <test-case expected="ask" reason="D5: other project via insert_edit_into_file asks" category="TP-PathBranch">
+      <description>insert_edit_into_file C:\git\other-project\x.md — other project asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\other-project\\x.md","oldString":"a","newString":"b"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="canonicalize: forward slashes under CWD" category="TP-PathBranch">
-      <description>create_file C:/git/repo/fwd.txt — slash-unified, under CWD allows</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:/git/repo/fwd.txt — slash-unified, under CWD allows</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:/git/repo/fwd.txt"}</tool-input-json>
     </test-case>
     <test-case expected="ask" reason="canonicalize: .. escapes CWD to other project" category="TP-PathBranch">
-      <description>create_file C:\git\repo\..\other-project\x.md — canonicalizes outside CWD; asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file C:\git\repo\..\other-project\x.md — canonicalizes outside CWD; asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"C:\\git\\repo\\..\\other-project\\x.md"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="editable path: ~ consented in editable_paths.linux (still never under CWD)" category="TP-PathBranch">
-      <description>create_file ~/notes.txt — allow (now consented via editable_paths.linux ~ pattern; still never resolves under project CWD)</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file ~/notes.txt — allow (now consented via editable_paths.linux ~ pattern; still never resolves under project CWD)</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{"filePath":"~/notes.txt"}</tool-input-json>
     </test-case>
     <test-case expected="allow" reason="create_new_workspace under CWD" category="TP-PathBranch">
@@ -417,8 +391,8 @@ done]]></copilot-command>
       <copilot-command><![CDATA[echo hi > C:\git\repo\out.txt]]></copilot-command>
     </test-case>
     <test-case expected="ask" reason="fail-safe: file-tool path not extractable" category="TP-PathBranch">
-      <description>create_file with empty tool_input — path not extractable; asks</description>
-      <tool-name>create_file</tool-name>
+      <description>insert_edit_into_file with empty tool_input — path not extractable; asks</description>
+      <tool-name>insert_edit_into_file</tool-name>
       <tool-input-json>{}</tool-input-json>
     </test-case>
   </category-group>

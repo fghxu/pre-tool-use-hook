@@ -3067,9 +3067,12 @@ function Get-ShellParameterMap {
     $globalFlagsLower = New-Object System.Collections.Generic.List[string]
     $globalFlagsOrig = New-Object System.Collections.Generic.List[string]
     $valuesLower = @{}
-    $valuesOrig = @{}
+    # Original-case views MUST be case-sensitive: PowerShell's @{} is
+    # case-insensitive, which would merge `-c k=v` and `-C <path>` values under
+    # one key and poison case_sensitive_param / regex_outside evaluation.
+    $valuesOrig = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
     $globalValuesLower = @{}
-    $globalValuesOrig = @{}
+    $globalValuesOrig = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
 
     $record = {
         param($nameOrig, $value, $isGlobalOcc)

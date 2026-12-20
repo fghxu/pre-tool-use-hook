@@ -58,6 +58,10 @@ $suiteConfig = @{
         Args       = @('-ConfigPath', (Join-Path $testDir 'config.json'), '-Strictness', 'strict')
         KnownFails = 0
     }
+    'test-cases.trustedpattern-strict.xml' = @{
+        Args       = @('-ConfigPath', (Join-Path $testDir 'config.json'), '-Cwd', 'C:\git\repo', '-Strictness', 'strict')
+        KnownFails = 0
+    }
     'test-fullpipe.xml' = @{
         Runner     = 'FullPipe'                 # pwsh + spawns Hook.ps1 per case
         Args       = @('-ConfigPath', (Join-Path $testDir 'config.json'))
