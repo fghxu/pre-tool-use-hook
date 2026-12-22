@@ -403,7 +403,7 @@ Classify bash text with the AST (outer shell bash, and ssh or other wrappers wri
 
 ### S3.4 Fixture config (test/config/bash-ast/config.json)
 
-1. editable_paths.linux: "/tmp/", "~[/\\]"
+1. editable_paths.linux: "/tmp/", "~[/\\\\]"
 2. system_paths.linux: /etc/ /var/ /usr/ /boot/ /sys/ /proc/ /opt/
 3. global_modifying_strictness: normal, editable paths enabled
 4. Linux and CLI_Tools tiers copied from the generic config.json, plus the ssh entry of design Section 8.9

@@ -449,7 +449,7 @@ Parse answer (shortened):
 
 Field rules:
 
-1. kind is one of: command, declaration, assignment, test, bare_redirect, arith. arith is a (( )) command or the header of a for (( ; ; )) loop. tree-sitter-bash 0.25.1 parses (( )) as a compound_statement whose first child is "(" (a { } group starts with "{"), so the walker checks that first child (review v3 V3-1).
+1. kind is one of: command, declaration, assignment, test, bare_redirect, arith. arith is a (( )) command or the header of a for (( ; ; )) loop. tree-sitter-bash 0.25.1 parses (( )) as a compound_statement whose first child is "((" (a { } group starts with "{"), so the walker checks that first child (review v3 V3-1).
 2. redirects[].kind is one of: write, append, read, readwrite, dup, heredoc, herestring.
 3. stdin[] entries: pipe; file (path, static); heredoc (quoted, text, static); herestring (text, static).
 4. errors[].kind is one of: error, missing, grammar_gap, too_large, helper_exception.
@@ -487,7 +487,7 @@ Session lifecycle:
 4. PowerShell 5.1 compatible: ProcessStartInfo.Arguments string, UTF-8 bytes written to StandardInput.BaseStream, UTF-8 StreamReader on stdout (same pattern as Invoke-InlinePythonCheck, Resolver.ps1 lines 458 to 500).
 5. Per-request timeout through ReadLineAsync().Wait(milliseconds). On timeout the process is killed and the parser is unavailable for the rest of the call.
 6. One wall-clock budget per hook call, bash_ast.max_wall_ms (default 2200 ms), covers start-up and every request. When it is used up the parser is unavailable for the rest of the call, so the hook's 3,000 ms hard cap is never reached first and the reason stays "bash parser unavailable" (review m3).
-7. Test seam: $script:BashAstOverride(ascriptblockText -> result), mirroring $script:PyAstCheckOverride, so test suites can run without Python.
+7. Test seam: $script:BashAstOverride(a scriptblock Text -> result), mirroring $script:PyAstCheckOverride, so test suites can run without Python.
 
 ### 8.3 Sidecar src/bash_ast.py
 
@@ -534,7 +534,10 @@ case x in x) echo a;;& esac; rm -rf /opt/app
 cat <<A <<B
 ```
 
-4. G4 -- ((...(cmd)...)) inside a heredoc body is mis-parsed and produces a bogus command head. Guard: the bogus head is not static => ask; the inner cmd is still reported as its own invocation.
+4. G4 -- $((...$(cmd)...)) inside a heredoc body is mis-parsed and produces a bogus
+command head. Guard: the bogus head is not static => ask; the inner cmd is still 
+reported as its own invocation.
+
 5. G5 -- NUL and invalid code points in $'...' (word evaluation rule 6). Guard: grammar_gap => ask.
 
 ```bash
@@ -681,8 +684,8 @@ x='a[$(rm -rf /opt/app)]'; echo "${!x}"    -> runs rm
 Not affected (verified): test and [ with -eq, -lt and the other integer operators, printf %d, shift, return, exit, break, ulimit, kill, sleep, and [[ $x == y ]].
 
 1. Name arguments. Every variable NAME given to declare, typeset, local, export, readonly, printf -v, read (also read -a), mapfile, readarray, getopts, unset, wait -p, and to test, [ or [[ with -v or -R, must be static and match [A-Za-z_][A-Za-z0-9_]* followed by nothing, by a subscript of digits only ([0]), or, for unset and -v, by [@] or [*]. Anything else => ask "variable name with subscript or expansion". For an argument NAME=value or NAME+=value, the part before the "=" is the NAME. For [ and [[ the names come from the test_names field (Section 8.2 field rule 10); an entry with static false => ask.
-2. Arithmetic contexts: $(( )), $[ ], (( )), for (( ; ; )), array subscripts (a[...]), ${#a[...]}, a[...]=, unquoted subscripts in declarations), substring offsets and lengths (${v:off:len}), the operands of -eq, -ne, -lt, -le, -gt and -ge inside [[ ]], values given to a name declared with -i (also with +=), and values written to RANDOM, SRANDOM, OPTIND or HISTCMD, which bash evaluates as arithmetic when they are assigned (verified; found while checking review v3). Every operand is one of: a) a number literal or an operator => accepted; b) a quoted text, a command substitution or an indirect expansion => ask "text evaluated as arithmetic", whatever the setting below; c) a variable (x, $x, ${x}) => decided by bash_ast.arithmetic_values. A "write" to a variable is any of these in the same text: a plain or prefix assignment, a declaration argument (NAME=value), a default-value expansion ${NAME:=value} or ${NAME=value}, printf -v, read (also -a), mapfile, readarray, getopts, wait -p, a for or select loop variable, and an assignment inside ((...)) or let. Verified: printf -v, read, ${x:=...}, a "for x in" word and mapfile each carry hidden code into a later $((x)) (review v3 V3-3).
-   - "strict" (default): accepted only when the variable is provably a number: every write to it is a number literal, an arithmetic expression whose own operands pass this rule, the counter of a for ((...)) loop, or the variable of a "for x in" loop over number literals or a brace range such as {1..9}; or it is one of bash's numeric variables ($#, $?, $$, $!, RANDOM, SRANDOM, SECONDS, EPOCHSECONDS, LINENO, BASHPID, PPID, UID, EUID, OPTIND) and the text does not write it. A write by printf -v, read, mapfile, readarray, getopts or wait -p never counts as a number. Otherwise ask "value of is evaluated as arithmetic".
+2. Arithmetic contexts: $(( )), $[ ], (( )), for (( ; ; )), array subscripts (${a[...]}, ${#a[...]}, a[...]=, unquoted subscripts in declarations), substring offsets and lengths (${v:off:len}), the operands of -eq, -ne, -lt, -le, -gt and -ge inside [[ ]], values given to a name declared with -i (also with +=), and values written to RANDOM, SRANDOM, OPTIND or HISTCMD, which bash evaluates as arithmetic when they are assigned (verified; found while checking review v3). Every operand is one of: a) a number literal or an operator => accepted; b) a quoted text, a command substitution or an indirect expansion => ask "text evaluated as arithmetic", whatever the setting below; c) a variable (x, $x, ${x}) => decided by bash_ast.arithmetic_values. A "write" to a variable is any of these in the same text: a plain or prefix assignment, a declaration argument (NAME=value), a default-value expansion ${NAME:=value} or ${NAME=value}, printf -v, read (also -a), mapfile, readarray, getopts, wait -p, a for or select loop variable, and an assignment inside (( )) or let. Verified: printf -v, read, ${x:=...}, a "for x in" word and mapfile each carry hidden code into a later $((x)) (review v3 V3-3).
+   - "strict" (default): accepted only when the variable is provably a number: every write to it is a number literal, an arithmetic expression whose own operands pass this rule, the counter of a for (( )) loop, or the variable of a "for x in" loop over number literals or a brace range such as {1..9}; or it is one of bash's numeric variables ($#, $?, $$, $!, RANDOM, SRANDOM, SECONDS, EPOCHSECONDS, LINENO, BASHPID, PPID, UID, EUID, OPTIND) and the text does not write it. A write by printf -v, read, mapfile, readarray, getopts or wait -p never counts as a number. Otherwise ask "value of <name> is evaluated as arithmetic".
    - "lenient": any variable is accepted, except one written in the same text by printf -v, read, mapfile, readarray, getopts or wait -p, or one that a write fills with static text containing "[" , "$" or a backtick (an assignment value, a declaration argument, a ${NAME:=...} default, a "for x in" word).
 3. Indirect references: ${!name} (but not ${!prefix*}, ${!prefix@}, ${} and ${!a[*]}, which only list names or keys) and name references (declare -n, local -n, typeset -n, already in Section 8.4.2) => ask "indirect variable reference", whatever the setting.
 4. Two more variables join the denied list (Section 15 item 5): PS4, which bash expands as code on every traced line after set -x, and CDPATH, which changes where "cd dir" goes and would mislead Section 8.4.4 (both verified). Default-value expansions such as ${CDPATH:=/} are assignments too (Section 8.4.2 item 1).
