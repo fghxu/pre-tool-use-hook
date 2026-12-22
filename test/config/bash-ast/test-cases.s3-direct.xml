@@ -710,11 +710,6 @@ EOF]]></copilot-command>
       <tool-name>Bash</tool-name>
       <copilot-command><![CDATA[n=5; echo "$((n + 1))"]]></copilot-command>
     </test-case>
-    <test-case category="BA-S3-E36" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
-      <description>denied ENV variable assignment</description>
-      <tool-name>Bash</tool-name>
-      <copilot-command><![CDATA[ENV=/tmp/evil.sh sh -c ls]]></copilot-command>
-    </test-case>
     <test-case category="BA-S3-E37" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
       <description>SRANDOM assignment-time arithmetic asks</description>
       <tool-name>Bash</tool-name>
@@ -740,10 +735,15 @@ EOF]]></copilot-command>
       <tool-name>Bash</tool-name>
       <copilot-command><![CDATA[typeset -i x='a[$(rm -rf /opt/app)]']]></copilot-command>
     </test-case>
-    <test-case category="BA-S3-E42" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
-      <description>wrapper recursion depth above max_depth asks</description>
+    <test-case category="BA-S3-E42" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="depth">
+      <description>wrapper recursion depth above max_depth (5 &gt; 4) asks</description>
       <tool-name>Bash</tool-name>
-      <copilot-command><![CDATA[bash -c "bash -c 'bash -c \"bash -c '\''bash -c \\"ls /tmp\\"'\''\"'"]]></copilot-command>
+      <copilot-command><![CDATA[bash -c 'bash -c "bash -c '\''bash -c \"bash -c pwd\"'\''"']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E42B" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>wrapper recursion depth at max_depth (4 == 4) allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -c "bash -c 'bash -c \"bash -c pwd\"'"]]></copilot-command>
     </test-case>
     <test-case category="BA-S3-E43" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
       <description>xargs guard 1 appended shell head asks</description>

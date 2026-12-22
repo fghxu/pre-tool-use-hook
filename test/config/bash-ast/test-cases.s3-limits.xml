@@ -2,6 +2,11 @@
 <!-- S3 request budget limit suite. Fixture: config.max-requests-1.json. -->
 <commands>
   <category-group name="BashAst-S3-Limits">
+    <test-case category="BA-S3-LE00" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>single request at max_requests_per_call=1 boundary allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
     <test-case category="BA-S3-LE01" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
       <description>nested bash -c exceeds max_requests_per_call=1 asks</description>
       <tool-name>Bash</tool-name>

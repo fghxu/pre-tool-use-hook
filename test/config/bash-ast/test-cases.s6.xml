@@ -127,6 +127,11 @@
       <tool-name>Bash</tool-name>
       <copilot-command><![CDATA[PROMPT_COMMAND='rm -rf /' ls]]></copilot-command>
     </test-case>
+    <test-case category="BA-S6-E25" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>ENV denied env asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ENV=/tmp/evil.sh sh -c ls]]></copilot-command>
+    </test-case>
     <test-case category="BA-S6-23" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
       <description>history -w system asks</description>
       <tool-name>Bash</tool-name>

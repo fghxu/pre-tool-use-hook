@@ -254,11 +254,38 @@ function Invoke-ClassifyText {
 function Get-PinnedConfigFiles {
     $skipDirs = @('bash-ast', 'workspace-roots', 'approval-interface-probe', 'config-check')
     $files = @()
-    foreach ($f in (Get-ChildItem -Path $testRoot -Recurse -Filter 'config*.json' -File)) {
-        $rel = $f.FullName.Substring($testRoot.Length).TrimStart('\')
-        $parts = $rel -split '[\\/]'
-        if ($parts.Length -ge 2 -and ($skipDirs -contains $parts[0])) { continue }
-        $files += $f
+    # Prefer the git index so untracked local scratch folders in any clone do
+    # not change the pinned-file inventory; fall back to the filesystem.
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $usedGit = $false
+    if ($git) {
+        try {
+            $out = & $git.Source -C $repoRoot ls-files -- 'test/config' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out) {
+                foreach ($ln in @($out)) {
+                    $rel = ("$ln" -replace '/', '\')
+                    $leaf = Split-Path $rel -Leaf
+                    if ($leaf -notlike 'config*.json') { continue }
+                    $parts = $rel -split '[\\/]'
+                    # test / config / <suite> / ...
+                    $suite = if ($parts.Length -ge 3) { $parts[2] } else { '' }
+                    if ($skipDirs -contains $suite) { continue }
+                    $full = Join-Path $repoRoot $rel
+                    if (Test-Path $full -PathType Leaf) { $files += (Get-Item $full) }
+                }
+                if ($files.Count -gt 0) { $usedGit = $true }
+            }
+        }
+        catch { }
+    }
+    if (-not $usedGit) {
+        $files = @()
+        foreach ($f in (Get-ChildItem -Path $testRoot -Recurse -Filter 'config*.json' -File)) {
+            $rel = $f.FullName.Substring($testRoot.Length).TrimStart('\')
+            $parts = $rel -split '[\\/]'
+            if ($parts.Length -ge 2 -and ($skipDirs -contains $parts[0])) { continue }
+            $files += $f
+        }
     }
     return @($files | Sort-Object FullName)
 }
@@ -553,6 +580,30 @@ function Invoke-S2Checks {
     }
     catch { Record-Result $false 'BA-S2-15-get-ide-detection' ("threw: " + $_.Exception.Message) }
 
+    # OuterShell loop across the S2.4 tuples (catches a swapped mapping).
+    try {
+        $tuples = @(
+            @{ Host = 'linux'; Ide = 'ClaudeCode'; Tool = 'Bash'; Shell = 'bash'; Cmd = 'ls /tmp' },
+            @{ Host = 'macos'; Ide = 'Codex'; Tool = 'Bash'; Shell = 'bash'; Cmd = 'ls /tmp' },
+            @{ Host = 'windows'; Ide = 'Copilot'; Tool = 'run_in_terminal'; Shell = 'powershell'; Cmd = 'Get-Date' },
+            @{ Host = 'windows'; Ide = 'Copilot'; Tool = 'Bash'; Shell = 'powershell'; Cmd = 'Get-Date' },
+            @{ Host = 'windows'; Ide = 'ClaudeCode'; Tool = 'PowerShell'; Shell = 'powershell'; Cmd = 'Get-Date' },
+            @{ Host = 'windows'; Ide = 'ClaudeCode'; Tool = 'Bash'; Shell = 'bash'; Cmd = 'ls /tmp' },
+            @{ Host = 'windows'; Ide = 'DSH'; Tool = 'pwsh'; Shell = 'powershell'; Cmd = 'Get-Date' },
+            @{ Host = 'windows'; Ide = 'DSH'; Tool = 'bash'; Shell = 'bash'; Cmd = 'ls /tmp' },
+            @{ Host = 'windows'; Ide = 'Codex'; Tool = 'Bash'; Shell = 'powershell'; Cmd = 'Get-Date' },
+            @{ Host = 'windows'; Ide = 'NewAgent'; Tool = 'shell'; Shell = 'powershell'; Cmd = 'Get-Date' }
+        )
+        $errs = @()
+        foreach ($tp in $tuples) {
+            $r = Invoke-ClassifyText -Command $tp.Cmd -ToolName $tp.Tool -Ide $tp.Ide -HostOs $tp.Host -ConfigPath (Get-WorkConfig 'config.meta.json')
+            $os = "$(Get-PropValue $r 'OuterShell')"
+            if ($os -ne $tp.Shell) { $errs += ("{0}/{1}/{2}: OuterShell='{3}' want '{4}'" -f $tp.Host, $tp.Ide, $tp.Tool, $os, $tp.Shell) }
+        }
+        Record-Result ($errs.Count -eq 0) 'BA-S2-outer-shell-tuples' (($errs | Select-Object -First 6) -join '; ')
+    }
+    catch { Record-Result $false 'BA-S2-outer-shell-tuples' ("threw: " + $_.Exception.Message) }
+
     # shell-source meta: a correct assertion passes and a wrong one fails.
     $ssXml = Join-Path $fixtureDir 'meta-shell-source-checks.xml'
     foreach ($rt in @(@{ Exe = $ps51Exe; Label = 'ps51' }, @{ Exe = $pwsh7Exe; Label = 'pwsh7' })) {
@@ -704,28 +755,32 @@ function Invoke-S3SeamChecks {
     }
     catch { Reset-Seams; Record-Result $false 'BA-S3-56-request-timeout' ("threw: " + $_.Exception.Message) }
 
-    # BA-S3-80 wall-clock budget seam: 3 nested requests x 800 ms > max_wall_ms 2200
+    # BA-S3-80 wall-clock budget seam: 4 nested bash -c layers x 450 ms against
+    # max_wall_ms = 1000 (config.wall-budget.json). Call 3 crosses 1000 ms
+    # (900 -> 1350 ms) and call 4 catches a pre-call-only budget check.
     try {
         Reset-Seams
         $script:HostOsOverride = 'linux'
         $script:BashAstOverride = {
             param($Text)
-            Start-Sleep -Milliseconds 800
+            Start-Sleep -Milliseconds 450
+            $t = $Text.Trim()
             $argv = @()
-            $head = 'ls'
-            $canonical = 'ls /tmp'
-            if ($Text -match '^\s*ls\s+/tmp\s*$') {
-                $argv = @('ls', '/tmp'); $head = 'ls'; $canonical = 'ls /tmp'
+            if ($t -match '^bash -c "(.*)"$') {
+                $inner = ($Matches[1] -replace '\\"', '"')
+                $argv = @('bash', '-c', $inner)
             }
-            elseif ($Text -match 'bash.*bash') {
-                $argv = @('bash', '-c', "bash -c 'ls /tmp'"); $head = 'bash'; $canonical = "bash -c `"bash -c 'ls /tmp'`""
+            elseif ($t -match "^bash -c '(.*)'$") {
+                $argv = @('bash', '-c', $Matches[1])
             }
-            elseif ($Text -match '^\s*bash\s+-c') {
-                $argv = @('bash', '-c', 'ls /tmp'); $head = 'bash'; $canonical = "bash -c 'ls /tmp'"
+            elseif ($t -match '^bash -c (\S+)$') {
+                $argv = @('bash', '-c', $Matches[1])
             }
             else {
-                $argv = @($Text.Trim()); $head = $argv[0]; $canonical = $Text.Trim()
+                $argv = @($t -split '\s+')
             }
+            $head = $argv[0]
+            $canonical = ($argv -join ' ')
             $st = @(); $gl = @()
             foreach ($a in $argv) { $st += $true; $gl += $false }
             $inv = [PSCustomObject]@{
@@ -737,7 +792,8 @@ function Invoke-S3SeamChecks {
             }
             return [PSCustomObject]@{ ok = $true; errors = @(); functions = @(); invocations = @($inv) }
         }
-        $raw = [PSCustomObject]@{ tool_name = 'Bash'; tool_input = [PSCustomObject]@{ command = "bash -c `"bash -c 'ls /tmp'`"" } }
+        $cmdText = "bash -c `"bash -c 'bash -c \`"bash -c pwd\`"'`""
+        $raw = [PSCustomObject]@{ tool_name = 'Bash'; tool_input = [PSCustomObject]@{ command = $cmdText } }
         $cfg = Load-Config -Path (Get-WorkConfig 'config.wall-budget.json')
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $res = Invoke-Classify -RawInput $raw -IDE 'ClaudeCode' -Config $cfg

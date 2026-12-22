@@ -320,7 +320,7 @@
     <test-case category="BA-S4-X19" expected="ask" host-os="windows" ide="ClaudeCode" outer-shell="auto" reason-contains="parse error">
       <description>bash outer with PowerShell-only syntax asks parse error</description>
       <tool-name>Bash</tool-name>
-      <copilot-command><![CDATA[Get-ChildItem | Where-Object { $_ -eq 'x' }]]></copilot-command>
+      <copilot-command><![CDATA[foreach ($x in @(1, 2)) { $x }]]></copilot-command>
     </test-case>
   </category-group>
 </commands>

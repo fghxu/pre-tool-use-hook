@@ -4396,7 +4396,7 @@
     },
     "startup_timeout_ms": 2000,
     "request_timeout_ms": 5000,
-    "max_wall_ms": 2200,
+    "max_wall_ms": 1000,
     "max_text_bytes": 65536,
     "max_requests_per_call": 64,
     "max_depth": 4,
