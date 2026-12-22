@@ -32,7 +32,7 @@ function Resolve-BashAstInlinePython {
             $found = $false
             for ($j = 0; $j -lt $chars.Length; $j++) {
                 $ch = "$($chars[$j])"
-                if ($ch -eq 'c') {
+                if ($ch -ceq 'c') {
                     $mode = 'c'
                     if ($j -lt ($chars.Length - 1)) {
                         # -cCODE bundled: the code is the remainder of this word.
@@ -43,8 +43,9 @@ function Resolve-BashAstInlinePython {
                     $found = $true
                     break
                 }
-                if ($ch -eq 'I' -or $ch -eq 'P') { $isolated = $true }
-                if ($ch -eq 'i') { $inspect = $true }
+                # -ceq: python flags are case-sensitive and PowerShell's -eq is not.
+                if ($ch -ceq 'I' -or $ch -ceq 'P') { $isolated = $true }
+                if ($ch -ceq 'i') { $inspect = $true }
             }
             if ($found) { break }
             $i++
@@ -82,6 +83,18 @@ function Resolve-BashAstInlinePython {
     }
 }
 
+function Test-BashAstPythonIsolated {
+    # Python -I/-P may be bundled in a cluster such as -Ic, so a plain
+    # "-contains '-I'" test misses it.
+    param([string[]]$Argv)
+    foreach ($arg in @($Argv)) {
+        $a = "$arg"
+        if (-not $a.StartsWith('-') -or $a.StartsWith('--') -or $a.Length -lt 2) { continue }
+        if ($a.Substring(1) -cmatch '[IP]') { return $true }
+    }
+    return $false
+}
+
 function New-BashAstSession {
     param($Config)
     $settings = $Config._compiled.bashAst
@@ -103,6 +116,14 @@ function New-BashAstSession {
         Functions = @{}
         FunctionBodies = @{}
         PipelineIndex = 0
+        # Outer shell of the command being classified. ssh -o ProxyCommand and
+        # friends run differently under bash ($SHELL -c) and PowerShell
+        # (CreateProcess, no shell), so the ssh block needs to know (D-9 item 6).
+        OuterShell = 'bash'
+        # Passed to the PowerShell engine when bash text starts PowerShell
+        # (Section 8.5.7), so the sub-results carry the right attribution.
+        IDE = ''
+        ToolName = ''
     }
     return $session
 }
@@ -271,7 +292,7 @@ function New-BashAstAsk {
 }
 
 function New-BashAstResult {
-    param($Invocation, [string]$Command, [string]$Decision, [string]$Reason, [string]$Tier = 'read_only', [string]$MatchedPattern = $null, [string]$Risk = 'none')
+    param($Invocation, [string]$Command, [string]$Decision, [string]$Reason, [string]$Tier = 'read_only', [string]$MatchedPattern = $null, [string]$Risk = 'none', [string]$Source = '')
     $display = "$($Invocation.DisplayText) $Command".Trim()
     return [PSCustomObject]@{
         Command = $Command
@@ -281,6 +302,10 @@ function New-BashAstResult {
         Risk = $Risk
         Tier = $Tier
         Origin = 'bash-ast'
+        # 'structural' when Resolve-Command allowed the word through a
+        # shell-shape fallback (heredoc marker, user function, ...) rather than
+        # a config pattern. Callers that must fail closed check this.
+        Source = $Source
         Argv = [string[]]@($Invocation.argv)
         ArgvStatic = [bool[]]@($Invocation.argv_static)
         RemoteHost = $Invocation.RemoteHost
@@ -470,6 +495,159 @@ function New-BashAstInnerInvocation {
         line = $Invocation.line
         RemoteHost = $RemoteHost
     }
+}
+
+function New-BashAstNativeInvocation {
+    # Builds an Invocation object from a PowerShell-computed native argv list so
+    # Expand-BashInvocation can classify a bash wrapper without a Python re-parse
+    # (the argv already reflects PowerShell's real argument passing, including the
+    # dynamic placeholders Get-NativeArgv produced).
+    param([string[]]$Argv, [bool[]]$Dynamic, [bool]$IsPipelineSink = $false)
+    $argv = @($Argv)
+    $dyn = @($Dynamic)
+    $static = @()
+    $glob = @()
+    $indirect = @()
+    for ($i = 0; $i -lt $argv.Count; $i++) {
+        $d = if ($i -lt $dyn.Count) { [bool]$dyn[$i] } else { $false }
+        $static += (-not $d)
+        $glob += $false
+        $indirect += $false
+    }
+    $stdin = @()
+    $context = @()
+    if ($IsPipelineSink) {
+        $stdin = @(@{ kind = 'pipe'; text = $null; static = $false })
+        $context = @('pipeline stage')
+    }
+    return [PSCustomObject]@{
+        kind          = 'command'
+        head          = $(if ($argv.Count) { "$($argv[0])" } else { '' })
+        argv          = [string[]]$argv
+        argv_static   = [bool[]]$static
+        argv_glob     = [bool[]]$glob
+        argv_indirect = [bool[]]$indirect
+        head_static   = $(if ($argv.Count) { -not ($dyn.Count -gt 0 -and [bool]$dyn[0]) } else { $false })
+        canonical     = ($argv -join ' ')
+        assignments   = @()
+        redirects     = @()
+        stdin         = $stdin
+        context       = $context
+        arith         = @()
+        test_names    = @()
+        DisplayText   = ''
+        line          = 1
+        RemoteHost    = $null
+    }
+}
+
+function Split-BashAstSshOption {
+    # D-9 item 8: OpenSSH reads an -o value as a key, then "=" or whitespace,
+    # then the rest of the text. The key is case-insensitive.
+    param([string]$Value)
+    if ($Value -match '^(?<k>[A-Za-z][A-Za-z0-9]*)[=\s](?<v>.*)$') {
+        return @{ Key = $Matches['k'].ToLowerInvariant(); Value = $Matches['v']; Ask = $false; Reason = '' }
+    }
+    return @{ Key = ''; Value = ''; Ask = $true; Reason = "ssh -o option key cannot be read: $Value" }
+}
+
+function Test-BashAstSshHostToken {
+    # D-9 item 6d: a substituted host or user must be a plain host token.
+    # Anything else is the CVE-2023-51385 shell-injection pattern.
+    param([string]$Value)
+    if ([string]::IsNullOrEmpty($Value)) { return $false }
+    if ($Value.StartsWith('-')) { return $false }
+    if ($Value -match '^\[[0-9A-Fa-f:.]+\]$') { return $true }
+    return ($Value -cmatch '^[A-Za-z0-9._@:-]+$')
+}
+
+function Resolve-BashAstSshPercent {
+    # D-9 item 6d: substitute the OpenSSH %-tokens with their static values
+    # before classification. Returns @{ Value; Ask; Reason }.
+    param([string]$Value, [string]$HostName, [string]$Port, [string]$User, [bool]$PortUnknown, [bool]$UserUnknown)
+    # Documented tokens that carry no classifiable content: replaced with a
+    # fixed placeholder word.
+    $placeholder = @('d', 'i', 'l', 'u', 'C', 'c', 's', 'f', 'K', 'k', 'j', 'J', 'T', 'R', 'L')
+    $out = New-Object System.Text.StringBuilder
+    $i = 0
+    while ($i -lt $Value.Length) {
+        $ch = $Value[$i]
+        if ($ch -ne '%') { [void]$out.Append($ch); $i++; continue }
+        if (($i + 1) -ge $Value.Length) {
+            return @{ Value = ''; Ask = $true; Reason = 'ssh option value ends with a bare %' }
+        }
+        $t = "$($Value[$i + 1])"
+        $i += 2
+        if ($t -ceq '%') { [void]$out.Append('%') }
+        elseif ($t -ceq 'h' -or $t -ceq 'n') {
+            if (-not (Test-BashAstSshHostToken -Value $HostName)) {
+                return @{ Value = ''; Ask = $true; Reason = "ssh %-token %$t substitutes an unusable host: $HostName" }
+            }
+            [void]$out.Append($HostName)
+        }
+        elseif ($t -ceq 'p') {
+            if ($PortUnknown) { return @{ Value = ''; Ask = $true; Reason = 'ssh %p port is dynamic' } }
+            [void]$out.Append($Port)
+        }
+        elseif ($t -ceq 'r') {
+            if ($UserUnknown) { return @{ Value = ''; Ask = $true; Reason = 'ssh %r user is dynamic' } }
+            if (-not (Test-BashAstSshHostToken -Value $User)) {
+                return @{ Value = ''; Ask = $true; Reason = "ssh %r substitutes an unusable user: $User" }
+            }
+            [void]$out.Append($User)
+        }
+        elseif ($placeholder -ccontains $t) { [void]$out.Append('TOKEN') }
+        else { return @{ Value = ''; Ask = $true; Reason = "unknown ssh %-token %$t in option value" } }
+    }
+    return @{ Value = $out.ToString(); Ask = $false; Reason = '' }
+}
+
+function Resolve-BashAstSshLocalCommand {
+    # D-9 item 6b: under outer shell PowerShell OpenSSH runs the option value
+    # with CreateProcess (no shell). Split with the Windows rules, reduce the
+    # program word to its name and classify the list as one local command.
+    param([string]$Value, [string]$Canonical, $Session, [int]$Depth, [string]$Cwd)
+    $results = [System.Collections.Generic.List[object]]::new()
+    $words = @(ConvertFrom-CommandLineToArgvW -CmdLine $Value)
+    $words = @($words | Where-Object { "$_" -ne '' })
+    if ($words.Count -eq 0) {
+        $results.Add((New-BashAstAsk -Command $Canonical -Reason 'ssh option command is empty')) | Out-Null
+        return $results.ToArray()
+    }
+    $progRaw = "$($words[0])"
+    if ($progRaw -cmatch '(?i)[.](bat|cmd)$') {
+        $results.Add((New-BashAstAsk -Command $Canonical -Reason "ssh option command is a batch file (cmd.exe runs it): $progRaw")) | Out-Null
+        return $results.ToArray()
+    }
+    $name = $progRaw -replace '^.*[\\/]', ''
+    if ($name -cmatch '(?i)[.](exe|com)$') { $name = $name.Substring(0, $name.Length - 4) }
+    $name = $name.ToLowerInvariant()
+    if (-not $name) {
+        $results.Add((New-BashAstAsk -Command $Canonical -Reason 'ssh option command has no program word')) | Out-Null
+        return $results.ToArray()
+    }
+    $interpreters = @('cmd', 'powershell', 'pwsh', 'bash', 'sh', 'dash', 'zsh', 'ksh', 'ash', 'mksh', 'wsl', 'python', 'python3', 'py', 'node', 'nodejs', 'perl', 'ruby')
+    if ($name -in $interpreters) {
+        $results.Add((New-BashAstAsk -Command $Canonical -Reason "ssh option command runs a shell or interpreter ($name)")) | Out-Null
+        return $results.ToArray()
+    }
+    $argv = @($name)
+    for ($k = 1; $k -lt $words.Count; $k++) { $argv += "$($words[$k])" }
+    $dyn = @()
+    for ($k = 0; $k -lt $argv.Count; $k++) { $dyn += $false }
+    $inv = New-BashAstNativeInvocation -Argv ([string[]]$argv) -Dynamic ([bool[]]$dyn)
+    $entries = @(Expand-BashInvocation -Invocation $inv -Session $Session -Remote $false -RemoteHost $null -Depth ($Depth + 1) -Cwd $Cwd)
+    foreach ($e in $entries) {
+        # D-9 item 6e: the option value must never be allowed by a legacy
+        # structural fallback ("heredoc delimiter or marker", "user function
+        # call"). Only a real config pattern may allow it.
+        if ($e.Decision -eq 'allow' -and "$($e.Source)" -eq 'structural') {
+            $results.Add((New-BashAstAsk -Command $Canonical -Reason "ssh option command is not a known program: $name")) | Out-Null
+            continue
+        }
+        $results.Add($e) | Out-Null
+    }
+    return $results.ToArray()
 }
 
 function Test-BashAstVariableName {
@@ -842,25 +1020,70 @@ function Expand-BashInvocation {
 
     if ($Invocation.head -eq 'ssh') {
         $remoteHostName = $null
+        $remoteUser = $null
+        $remotePort = '22'
+        $portUnknown = $false
+        $userUnknown = $false
         $remoteParts = @()
+        $localCmdOpts = @()
         $index = 1
+        # D-9 / 8.5.6 item 4: a dynamic value is accepted only for these
+        # value-taking options. Anywhere else a dynamic word => ask.
         $valueOptions = @('i', 'l', 'p', 'b', 'B', 'c', 'D', 'e', 'I', 'J', 'L', 'm', 'O', 'P', 'Q', 'R', 'S', 'W', 'w')
+        # D-9 item 6: options whose value OpenSSH runs as a LOCAL command.
+        $localCommandOptions = @('proxycommand', 'localcommand', 'knownhostscommand')
+        $outerPowerShell = ($Session.OuterShell -eq 'powershell')
         while ($index -lt $argv.Count) {
             $arg = "$($argv[$index])"
+            $argDyn = -not [bool]$static[$index]
+            if ($argDyn) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'ssh option or host is a PowerShell-expanded value')) | Out-Null
+                return $results.ToArray()
+            }
             if ($arg -eq '--') { $index++; break }
             if ($arg.StartsWith('-') -and $arg.Length -gt 1) {
                 $cluster = $arg.Substring(1)
                 for ($j = 0; $j -lt $cluster.Length; $j++) {
-                    $letter = $cluster[$j]
+                    $letter = "$($cluster[$j])"
                     if ($letter -in @('F', 'E', 'o')) {
                         $value = if ($j + 1 -lt $cluster.Length) { $cluster.Substring($j + 1) } elseif (($index + 1) -lt $argv.Count) { $argv[++$index] } else { $null }
+                        $valueDyn = if ($j + 1 -lt $cluster.Length) { $argDyn } else { -not [bool]$static[$index] }
+                        if ($valueDyn) {
+                            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "ssh -$letter value is a PowerShell-expanded value")) | Out-Null
+                            return $results.ToArray()
+                        }
                         if ($letter -eq 'F') { $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'ssh -F config file is not inspected')) | Out-Null }
                         if ($letter -eq 'E' -and $value) {
                             $policy = Resolve-BashAstPath -Path $value -Config $config -Remote $false -Cwd $workingCwd
                             if ($policy.Decision -eq 'ask') { $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason $policy.Reason)) | Out-Null }
                         }
-                        if ($letter -eq 'o' -and "$value" -match '(?i)^RemoteCommand=(.*)$') { $remoteParts += $Matches[1] }
+                        if ($letter -eq 'o' -and $value) {
+                            $opt = Split-BashAstSshOption -Value "$value"
+                            if ($opt.Ask) {
+                                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason $opt.Reason)) | Out-Null
+                                return $results.ToArray()
+                            }
+                            $key = $opt.Key
+                            $oval = $opt.Value
+                            if ($key -eq 'remotecommand') {
+                                # D-9 item 7: RemoteCommand runs on the server.
+                                $remoteParts += $oval
+                            }
+                            elseif ($localCommandOptions -contains $key) {
+                                # D-9 item 6: the value runs a local command. The
+                                # host is only known after the option scan, so the
+                                # values are classified once the loop has finished.
+                                $localCmdOpts += @{ Key = $key; Value = $oval }
+                            }
+                        }
                         break
+                    }
+                    if ($letter -eq 'p' -and $j + 1 -eq $cluster.Length -and ($index + 1) -lt $argv.Count) {
+                        $remotePort = "$($argv[$index + 1])"
+                        if (-not $remotePort -cmatch '^[0-9]+$') { $portUnknown = $true }
+                    }
+                    if ($letter -eq 'l' -and $j + 1 -eq $cluster.Length -and ($index + 1) -lt $argv.Count) {
+                        $remoteUser = "$($argv[$index + 1])"
                     }
                     if ($valueOptions -contains $letter) {
                         if ($j + 1 -eq $cluster.Length) { $index++ }
@@ -874,7 +1097,60 @@ function Expand-BashInvocation {
             $index++
             break
         }
-        if ($index -lt $argv.Count) { $remoteParts += @($argv[$index..($argv.Count - 1)]) }
+        if ($index -lt $argv.Count) {
+            # 8.6 item 9: under outer shell PowerShell a dynamic word is the
+            # placeholder text, which the remote shell would receive literally,
+            # so it must ask. Under outer shell bash the joined text is re-parsed
+            # by the bash front end below, which classifies the expansion itself.
+            if ($outerPowerShell) {
+                for ($k = $index; $k -lt $argv.Count; $k++) {
+                    if (-not [bool]$static[$k]) {
+                        $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'remote command contains PowerShell-expanded values')) | Out-Null
+                        return $results.ToArray()
+                    }
+                }
+            }
+            $remoteParts += @($argv[$index..($argv.Count - 1)])
+        }
+        # D-9 item 6d: the substituted host and user must be plain tokens.
+        $hostName = if ($remoteHostName) { ($remoteHostName -replace '^[^@]+@', '') } else { '' }
+        if ($remoteHostName -and $remoteHostName -match '^(?<u>[^@]+)@') { $remoteUser = $Matches['u'] }
+        if (@($localCmdOpts).Count -gt 0) {
+            if (-not (Test-BashAstSshHostToken -Value $hostName)) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "ssh host is not a plain host token: $hostName")) | Out-Null
+                return $results.ToArray()
+            }
+            if (-not $remoteUser) { $remoteUser = 'USER' }
+            if (-not (Test-BashAstSshHostToken -Value $remoteUser)) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "ssh user is not a plain user token: $remoteUser")) | Out-Null
+                return $results.ToArray()
+            }
+        }
+        foreach ($opt in @($localCmdOpts)) {
+            $key = $opt.Key
+            $sub = Resolve-BashAstSshPercent -Value $opt.Value -HostName $hostName -Port $remotePort -User $remoteUser -PortUnknown $portUnknown -UserUnknown $userUnknown
+            if ($sub.Ask) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason $sub.Reason)) | Out-Null
+                continue
+            }
+            $canonical = "$($Invocation.canonical)"
+            if ($outerPowerShell -and $key -in @('localcommand', 'knownhostscommand')) {
+                # D-9 item 6c: unverified path; accept only a value that behaves
+                # the same whether OpenSSH starts it directly or through cmd.exe.
+                if ($sub.Value -cmatch '[&|<>^%()"]') {
+                    $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "ssh -o $key value contains cmd characters")) | Out-Null
+                    continue
+                }
+            }
+            if ($outerPowerShell) {
+                $entries = @(Resolve-BashAstSshLocalCommand -Value $sub.Value -Canonical $canonical -Session $Session -Depth $Depth -Cwd $workingCwd)
+            }
+            else {
+                # D-9 item 6a: OpenSSH runs the value with $SHELL -c.
+                $entries = @(BashFrontEnd -Text $sub.Value -IsRemote $false -Cwd $workingCwd -Depth ($Depth + 1) -Config $config -Session $Session -Scoped)
+            }
+            foreach ($e in $entries) { $results.Add($e) | Out-Null }
+        }
         $wrapper = [PSCustomObject]@{
             Command = if ($remoteHostName) { "ssh $remoteHostName" } else { 'ssh' }
             Decision = if ($config.global_modifying_strictness -eq 'strict') { 'ask' } else { 'allow' }
@@ -895,8 +1171,64 @@ function Expand-BashInvocation {
             $nested = BashFrontEnd -Text $remoteText -IsRemote $true -Cwd '~' -Depth ($Depth + 1) -Config $config -Session $Session -RemoteHost $remoteHostName -Scoped
             foreach ($item in $nested) { $results.Add($item) | Out-Null }
         }
-        elseif (@($Invocation.stdin).Count -gt 0) {
+        if (@($Invocation.stdin).Count -gt 0 -or $Invocation.context -contains 'pipeline stage') {
+            # ssh forwards stdin to the remote side, where it can be code.
             $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'ssh reads code from stdin (fail-closed)')) | Out-Null
+        }
+        return $results.ToArray()
+    }
+
+    # D-3 / 8.5.7: bash text that starts PowerShell (Claude Code's Bash tool on
+    # Windows runs Git Bash, and wraps PowerShell as pwsh -NoProfile -Command '...').
+    if ($Invocation.head -in @('pwsh', 'powershell')) {
+        $index = 1
+        $hasCommand = $false
+        while ($index -lt $argv.Count) {
+            $arg = "$($argv[$index])"
+            $lower = $arg.ToLowerInvariant()
+            if ($lower -in @('-command', '-c')) { $hasCommand = $true; $index++; break }
+            if ($lower -in @('-encodedcommand', '-enc', '-e')) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'PowerShell -EncodedCommand content is not decoded')) | Out-Null
+                return $results.ToArray()
+            }
+            if ($lower -in @('-file', '-f')) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "PowerShell script file execution not inspected: $arg")) | Out-Null
+                return $results.ToArray()
+            }
+            if ($arg.StartsWith('-')) { $index++; continue }
+            break
+        }
+        if ($hasCommand) {
+            if ($index -ge $argv.Count) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'PowerShell -Command has no code argument')) | Out-Null
+                return $results.ToArray()
+            }
+            for ($k = $index; $k -lt $argv.Count; $k++) {
+                if (-not [bool]$static[$k]) {
+                    $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'PowerShell -Command code is a shell-expanded value')) | Out-Null
+                    return $results.ToArray()
+                }
+            }
+            # 8.5.7 item 1: the arguments after the flag are joined with one
+            # space and classified by the existing PowerShell engine.
+            $inner = $argv[$index..($argv.Count - 1)] -join ' '
+            $engine = Invoke-ClassifyEngine -command $inner -Config $config -ForceDomain powershell -IsRemote $Remote -Depth ($Depth + 1) -AllowArbitration $false -IDE "$($Session.IDE)" -toolName "$($Session.ToolName)" -OuterShell 'powershell'
+            foreach ($sr in @($engine.SubResults)) { $results.Add($sr) | Out-Null }
+            if (@($engine.SubResults).Count -eq 0) {
+                $results.Add([PSCustomObject]@{
+                    Command = $inner; Decision = $engine.Decision; Reason = $engine.Reason
+                    MatchedPattern = $engine.MatchedPattern; Risk = 'unknown'; Tier = 'unclassified'
+                    Origin = 'bash-ast'; Source = ''; Argv = [string[]]$argv; ArgvStatic = [bool[]]$static
+                    RemoteHost = $RemoteHost; DisplayText = $Invocation.DisplayText; Line = [int]$Invocation.line
+                }) | Out-Null
+            }
+            return $results.ToArray()
+        }
+        if (@($Invocation.stdin).Count -gt 0 -or $Invocation.context -contains 'pipeline stage') {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "$($Invocation.head) reads code from stdin (fail-closed)")) | Out-Null
+        }
+        else {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'PowerShell invocation without -Command is not analysed')) | Out-Null
         }
         return $results.ToArray()
     }
@@ -953,15 +1285,18 @@ function Expand-BashInvocation {
         return $results.ToArray()
     }
 
+    $pythonIsolated = $false
+    if ($Invocation.head -in @('python', 'python3', 'py')) { $pythonIsolated = Test-BashAstPythonIsolated -Argv $argv }
     if ($Invocation.head -in @('python', 'python3', 'py') -and $Remote) {
-        $isolated = $argv -contains '-I' -or $argv -contains '-P'
-        if (-not $isolated) { $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'remote Python without isolated mode')) | Out-Null }
+        if (-not $pythonIsolated) { $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'remote Python without isolated mode')) | Out-Null }
     }
 
     # Inline Python (review M5): the AST already proved the -c code word is a
     # static argument, so hand the exact word to the checker and skip the raw
     # token shell-invariance test (which the canonical re-quoting would fail).
-    if ($Invocation.head -in @('python', 'python3', 'py') -and -not $Remote) {
+    # Remote python reaches here only when isolated (checked above), because the
+    # remote working folder cannot be inspected for shadowing modules.
+    if ($Invocation.head -in @('python', 'python3', 'py') -and ((-not $Remote) -or $pythonIsolated)) {
         $pyRes = Resolve-BashAstInlinePython -Invocation $Invocation -Argv $argv -Static $static -Config $config
         if ($null -ne $pyRes) {
             foreach ($item in @($pyRes)) { $results.Add($item) | Out-Null }
@@ -1022,7 +1357,7 @@ function Expand-BashInvocation {
     $resolved = Resolve-Command -Command $commandText -Domain $domain -Config $config -IsRemote $Remote -Ctx $ctx
     $tier = $resolved.Tier
     if ($resolved.Decision -eq 'allow' -and $tier -in @('', 'read_only') -and @($Invocation.redirects | Where-Object { $_.kind -in @('write', 'append', 'readwrite') }).Count -gt 0) { $tier = 'editable_path' }
-    $results.Add((New-BashAstResult -Invocation $Invocation -Command $commandText -Decision $resolved.Decision -Reason $resolved.Reason -Tier $tier -MatchedPattern $resolved.MatchedPattern -Risk $resolved.Risk)) | Out-Null
+    $results.Add((New-BashAstResult -Invocation $Invocation -Command $commandText -Decision $resolved.Decision -Reason $resolved.Reason -Tier $tier -MatchedPattern $resolved.MatchedPattern -Risk $resolved.Risk -Source "$($resolved.Source)")) | Out-Null
     return $results.ToArray()
 }
 

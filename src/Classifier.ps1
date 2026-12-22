@@ -346,6 +346,179 @@ function Add-OverrideLlmActiveStamp {
     return $Result
 }
 
+# =============================================================================
+# Invoke-BashBridge (S4, design 8.7 item 3)
+#
+# Outer shell PowerShell + classifier "ast": parse the command with the
+# PowerShell parser FIRST (whatever Get-CommandDomain says). A PowerShell parse
+# error => ask (no regex fallback). Every CommandAst whose head is a bash
+# wrapper (ssh; bash/sh/dash/zsh/ksh with -c, a script or stdin; docker exec)
+# goes through Get-NativeArgv + the bash front end; PowerShell redirects on a
+# wrapper are checked with the local path ladder. Non-wrapper commands keep the
+# existing engine, run per-command so a wrapper elsewhere in the line cannot
+# taint them remote (BA-S4-36 keeps Remove-Item local).
+# =============================================================================
+
+function Invoke-BashBridge {
+    param(
+        [string]$command,
+        [PSCustomObject]$Config,
+        [string]$IDE = '',
+        [string]$toolName = '',
+        [string]$ShellSource = ''
+    )
+
+    $askResult = {
+        param([string]$reason)
+        return (Repair-ResultProperties ([PSCustomObject]@{
+            Decision = 'ask'; Reason = $reason; ExitCode = 0
+            IDE = $IDE; ToolName = $toolName; Command = $command
+            SubResults = @(); IsSkipped = $false; IsUnknown = $false
+        }))
+    }
+
+    $astType = 'System.Management.Automation.Language.Parser' -as [type]
+    if (-not $astType) { return $null }
+
+    $tokens = $null; $errors = $null
+    try { $ast = $astType::ParseInput($command, [ref]$tokens, [ref]$errors) }
+    catch { return & $askResult ("PowerShell parse error (outer shell powershell via $ShellSource)") }
+    if ($errors -and @($errors).Count -gt 0) {
+        return & $askResult ("PowerShell parse error (outer shell powershell via $ShellSource)")
+    }
+    if (-not $ast) { return $null }
+
+    $mode = 'both'
+    if ($Config._compiled -and $Config._compiled.shellResolution -and $Config._compiled.shellResolution.powershell_native_args) {
+        $mode = "$($Config._compiled.shellResolution.powershell_native_args)"
+    }
+    $modes = if ($mode -eq 'both') { @('standard', 'legacy') } else { @($mode) }
+
+    $wrappers = @('ssh', 'bash', 'sh', 'dash', 'zsh', 'ksh', 'ash', 'mksh')
+    $allCmds = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
+
+    # A CommandAst is top-level when no ancestor up to the script block is itself
+    # a command (commands inside $(...) or a script block are handled by their own
+    # path, not re-classified here).
+    $isTopLevel = {
+        param($n)
+        $p = $n.Parent
+        while ($p -and -not ($p -is [System.Management.Automation.Language.ScriptBlockAst])) {
+            if ($p -is [System.Management.Automation.Language.CommandAst]) { return $false }
+            $p = $p.Parent
+        }
+        return $true
+    }
+
+    $hasWrapper = $false
+    foreach ($c in $allCmds) {
+        if (-not (& $isTopLevel $c)) { continue }
+        $h = ''
+        if ($c.CommandElements.Count -gt 0 -and $c.CommandElements[0] -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            $h = "$($c.CommandElements[0].Value)".ToLowerInvariant()
+        }
+        if ($h -in $wrappers) { $hasWrapper = $true; break }
+        if ($h -eq 'docker' -and @($c.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and "$($_.Value)".ToLowerInvariant() -eq 'exec' }).Count -gt 0) { $hasWrapper = $true; break }
+    }
+    if (-not $hasWrapper) { return $null }
+
+    $session = New-BashAstSession -Config $Config
+    $session.OuterShell = 'powershell'
+    $session.IDE = $IDE
+    $session.ToolName = $toolName
+    $subResults = [System.Collections.Generic.List[object]]::new()
+    try {
+        foreach ($cmdAst in $allCmds) {
+            if (-not (& $isTopLevel $cmdAst)) { continue }
+            $head = ''
+            if ($cmdAst.CommandElements.Count -gt 0 -and
+                $cmdAst.CommandElements[0] -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                $head = "$($cmdAst.CommandElements[0].Value)".ToLowerInvariant()
+            }
+            $isWrapper = ($head -in $wrappers)
+            if ($head -eq 'docker') {
+                $isWrapper = @($cmdAst.CommandElements | Where-Object {
+                    $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and "$($_.Value)".ToLowerInvariant() -eq 'exec'
+                }).Count -gt 0
+            }
+            if (-not $isWrapper) {
+                # Non-wrapper command in a line that also carries a bash wrapper:
+                # classify it LOCALLY (design 8.7 3f) so the wrapper's remote flag
+                # never taints it. Run the engine on just this command's text.
+                $localRes = Invoke-ClassifyEngine -command "$($cmdAst.Extent.Text)" -Config $Config -IDE $IDE -toolName $toolName -OuterShell 'powershell' -IsRemote $false
+                foreach ($sr in @($localRes.SubResults)) { $subResults.Add($sr) | Out-Null }
+                if (@($localRes.SubResults).Count -eq 0) {
+                    $subResults.Add([PSCustomObject]@{
+                        Command = "$($cmdAst.Extent.Text)".Trim(); Decision = $localRes.Decision; Reason = $localRes.Reason
+                        MatchedPattern = $localRes.MatchedPattern; Risk = 'unknown'; Tier = 'unclassified'
+                        Origin = 'engine'; Argv = @(); ArgvStatic = @(); RemoteHost = $null; DisplayText = ''; Line = 1
+                    }) | Out-Null
+                }
+                continue
+            }
+
+            # Pipeline sink detection: the last stage of a multi-stage pipeline.
+            $isSink = $false
+            $parent = $cmdAst.Parent
+            if ($parent -is [System.Management.Automation.Language.PipelineAst] -and $parent.PipelineElements.Count -gt 1) {
+                if ($parent.PipelineElements[$parent.PipelineElements.Count - 1] -eq $cmdAst) { $isSink = $true }
+            }
+
+            # PowerShell redirect on a wrapper is a LOCAL write (design 8.7 3d).
+            foreach ($red in @($cmdAst.Redirections)) {
+                if ($red -is [System.Management.Automation.Language.FileRedirectionAst]) {
+                    # FileRedirectionAst exposes the target as Location (there is
+                    # no File property) and the append flag as Append.
+                    $target = $null
+                    $loc = $red.Location
+                    if ($loc -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $target = $loc.Value }
+                    elseif ($loc) { $target = "$($loc.Extent.Text)" }
+                    $verb = if ($red.Append) { 'append redirect to' } else { 'output redirect to' }
+                    $policy = Resolve-PathPolicy -Path $target -Config $Config -Verb $verb
+                    $subResults.Add([PSCustomObject]@{
+                        Command = "$($red.Extent.Text)".Trim(); Decision = $policy.Decision; Reason = $policy.Reason
+                        MatchedPattern = 'redirection-target'; Risk = $policy.Risk; Tier = 'editable_path'
+                        Origin = 'bash-ast'; Argv = @(); ArgvStatic = @(); RemoteHost = $null
+                        DisplayText = "$($red.Extent.Text)".Trim(); Line = 1
+                    }) | Out-Null
+                }
+            }
+
+            foreach ($m in $modes) {
+                $native = Get-NativeArgv -CommandAst $cmdAst -Mode $m
+                if ($native.Reject) {
+                    $subResults.Add((New-BashAstAsk -Command $command -Reason "PowerShell native argument passing not analysable ($($native.Reject))")) | Out-Null
+                    continue
+                }
+                # Get-NativeArgv returns the arguments WITHOUT the program head
+                # (element[0]); prepend the head so the invocation is complete.
+                $fullArgv = @($head) + @($native.Argv)
+                $fullDyn = @($false) + @($native.Dynamic)
+                $inv = New-BashAstNativeInvocation -Argv $fullArgv -Dynamic $fullDyn -IsPipelineSink $isSink
+                $entries = @(Expand-BashInvocation -Invocation $inv -Session $session -Remote $false -RemoteHost $null -Depth 0 -Cwd "$($Config._cwd)")
+                foreach ($e in $entries) { $subResults.Add($e) | Out-Null }
+            }
+        }
+    }
+    catch {
+        Stop-BashAstSession -Session $session
+        if ($Config._compiled.bashAst.on_unavailable -eq 'legacy') { return $null }
+        return & $askResult ("bash parser unavailable: $($_.Exception.Message)")
+    }
+    Stop-BashAstSession -Session $session
+
+    if ($subResults.Count -eq 0) { return $null }
+
+    $blocking = @($subResults | Where-Object { $_.Decision -eq 'ask' })
+    $decision = if ($blocking.Count) { 'ask' } else { 'allow' }
+    $reason = if ($blocking.Count) { (($blocking | ForEach-Object { $_.Reason }) -join '; ') } else { 'read-only' }
+    return (Repair-ResultProperties ([PSCustomObject]@{
+        Decision = $decision; Reason = $reason; ExitCode = 0
+        IDE = $IDE; ToolName = $toolName; Command = $command
+        SubResults = @($subResults); IsSkipped = $false; IsUnknown = $false
+    }))
+}
+
 function Invoke-Classify {
     param(
         [PSCustomObject]$RawInput,
@@ -607,6 +780,8 @@ function Invoke-Classify {
     if ($OuterShell -eq 'bash' -and $classifier -in @('ast', 'legacy') -and (Get-Command BashFrontEnd -ErrorAction SilentlyContinue)) {
         $astPassRan = $true
         $session = New-BashAstSession -Config $Config
+        $session.IDE = $IDE
+        $session.ToolName = $toolName
         try {
             $entries = @(BashFrontEnd -Text $command -IsRemote $false -Cwd "$($Config._cwd)" -Depth 0 -Config $Config -Session $session)
             $blocking = @($entries | Where-Object { $_.Decision -eq 'ask' })
@@ -647,7 +822,13 @@ function Invoke-Classify {
         $legacyResult = Invoke-ClassifyEngine -command $command -Config $Config -IDE $IDE -toolName $toolName -OuterShell $OuterShell
     }
     if ($OuterShell -ne 'bash') {
-        $engineResult = Invoke-ClassifyEngine -command $command -Config $Config -IDE $IDE -toolName $toolName -OuterShell $OuterShell
+        $engineResult = $null
+        if ($classifier -eq 'ast' -and (Get-Command BashFrontEnd -ErrorAction SilentlyContinue)) {
+            $engineResult = Invoke-BashBridge -command $command -Config $Config -IDE $IDE -toolName $toolName -ShellSource $ShellSource
+        }
+        if ($null -eq $engineResult) {
+            $engineResult = Invoke-ClassifyEngine -command $command -Config $Config -IDE $IDE -toolName $toolName -OuterShell $OuterShell
+        }
     }
     elseif ($classifier -eq 'legacy') {
         $engineResult = $legacyResult

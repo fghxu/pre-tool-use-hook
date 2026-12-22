@@ -2981,6 +2981,203 @@ function Test-RedirectionTarget {
 #   - If ParseInput reports $errors → return @() (caller falls back to regex)
 # =============================================================================
 
+# =============================================================================
+# CommandLineToArgvW (pure PowerShell) — reproduce the native argv split
+#
+# Faithful port of shell32!CommandLineToArgvW so we never pay an Add-Type
+# compile on the hook hot path. Backslash/quote rules (documented):
+#   2n backslashes + "  -> n backslashes, the quote is a delimiter (toggles)
+#   2n+1 backslashes + "-> n backslashes + one literal "
+#   n backslashes not before a " -> n literal backslashes
+# A delimiter quote toggles the in-quotes state; whitespace outside quotes
+# separates arguments.
+# =============================================================================
+function ConvertFrom-CommandLineToArgvW {
+    param([string]$CmdLine)
+
+    $result = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $CmdLine) { return $result }
+
+    $sb = New-Object System.Text.StringBuilder
+    $inQuotes = $false
+    $argStarted = $false
+    $i = 0
+    $n = $CmdLine.Length
+
+    while ($i -lt $n) {
+        $c = $CmdLine[$i]
+
+        if ($c -eq '\') {
+            $bs = 0
+            while ($i -lt $n -and $CmdLine[$i] -eq '\') { $bs++; $i++ }
+            if ($i -lt $n -and $CmdLine[$i] -eq '"') {
+                $half = [int][math]::Floor($bs / 2)
+                for ($k = 0; $k -lt $half; $k++) { [void]$sb.Append('\') }
+                if (($bs % 2) -eq 1) {
+                    # odd backslashes: one literal quote, state unchanged
+                    [void]$sb.Append('"')
+                    $argStarted = $true
+                    $i++
+                }
+                else {
+                    # even backslashes: the quote is a delimiter
+                    $inQuotes = -not $inQuotes
+                    $argStarted = $true
+                    $i++
+                }
+            }
+            else {
+                for ($k = 0; $k -lt $bs; $k++) { [void]$sb.Append('\') }
+                if ($bs -gt 0) { $argStarted = $true }
+            }
+        }
+        elseif ($c -eq '"') {
+            $inQuotes = -not $inQuotes
+            $argStarted = $true
+            $i++
+        }
+        elseif (($c -eq ' ' -or $c -eq "`t") -and -not $inQuotes) {
+            if ($argStarted) { $result.Add($sb.ToString()); [void]$sb.Clear(); $argStarted = $false }
+            $i++
+        }
+        else {
+            [void]$sb.Append($c)
+            $argStarted = $true
+            $i++
+        }
+    }
+
+    if ($argStarted) { $result.Add($sb.ToString()) }
+    return $result
+}
+
+# =============================================================================
+# Get-NativeArgv — PowerShell CommandAst -> the argv a native program receives
+#
+# Returns @{ Argv = string[]; Dynamic = bool[]; Reject = string|null }.
+# Reject is a non-empty reason for splatting (@x) or the stop-parsing token
+# (--%), both of which must ask. Dynamic[i] is $true when Argv[i] is a
+# PowerShell-expanded placeholder (variables, $(...), arrays, expandable
+# strings) rather than a static value.
+#
+# Modes (design 8.6 item 10):
+#   standard (pwsh 7.3+): CommandLineToArgvW-correct escaping round-trips the
+#     logical arguments exactly, so Argv == the logical list (empty kept).
+#   legacy (5.1 / pwsh <=7.2): PowerShell wraps an argument in "..." only when
+#     it contains whitespace, with NO escaping, and DROPS empty arguments. That
+#     raw command line is then split by CommandLineToArgvW, which reproduces
+#     the real swallowing/splitting (trailing-backslash swallow, embedded-quote
+#     break, -oProxyCommand=calc.exe -> two args).
+# =============================================================================
+function Get-NativeArgv {
+    param(
+        [Parameter(Mandatory)]$CommandAst,
+        [ValidateSet('legacy', 'standard')][string]$Mode = 'standard'
+    )
+
+    $logical = New-Object System.Collections.Generic.List[string]
+    $dynamic = New-Object System.Collections.Generic.List[bool]
+    $reject = $null
+
+    $elements = @($CommandAst.CommandElements)
+    # element[0] is the command head (the wrapper program name); skip it.
+    for ($i = 1; $i -lt $elements.Count; $i++) {
+        $el = $elements[$i]
+
+        # Stop-parsing token: PowerShell passes the rest as one raw string.
+        if ($el -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $el.Value -eq '--%') {
+            $reject = 'stop-parsing token (--%)'
+            break
+        }
+        # Splatting: the argument list is not statically known.
+        if ($el -is [System.Management.Automation.Language.VariableExpressionAst] -and $el.Splatted) {
+            $reject = ('splatting (@' + $el.VariablePath.UserPath + ')')
+            break
+        }
+
+        if ($el -is [System.Management.Automation.Language.CommandParameterAst]) {
+            if ($null -ne $el.Argument) {
+                # -name:value -> one native argument "-name:value"
+                $argText = $null; $argDyn = $false
+                $a = $el.Argument
+                if ($a -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $argText = $a.Value }
+                elseif ($a -is [System.Management.Automation.Language.ConstantExpressionAst]) { $argText = [string]$a.Value }
+                else { $argDyn = $true }
+                $logical.Add('-' + $el.ParameterName + ':' + $argText)
+                $dynamic.Add($argDyn)
+            }
+            else {
+                $logical.Add('-' + $el.ParameterName)
+                $dynamic.Add($false)
+            }
+        }
+        elseif ($el -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            $logical.Add($el.Value)
+            $dynamic.Add($false)
+        }
+        elseif ($el -is [System.Management.Automation.Language.ConstantExpressionAst]) {
+            # Numbers such as 2222 or 20 are static text, not dynamic.
+            $logical.Add([string]$el.Value)
+            $dynamic.Add($false)
+        }
+        else {
+            # Variables, $(...), arrays, expandable strings -> dynamic placeholder.
+            $logical.Add('<dynamic>')
+            $dynamic.Add($true)
+        }
+    }
+
+    if ($reject) {
+        return [PSCustomObject]@{ Argv = @(); Dynamic = @(); Reject = $reject }
+    }
+
+    if ($Mode -eq 'standard') {
+        return [PSCustomObject]@{
+            Argv     = @($logical)
+            Dynamic  = @($dynamic)
+            Reject   = $null
+        }
+    }
+
+    # Legacy: build the raw command line PowerShell 5.1 would hand off, then
+    # split it with CommandLineToArgvW to reproduce the real argument list.
+    $parts = New-Object System.Collections.Generic.List[string]
+    $dynOut = New-Object System.Collections.Generic.List[bool]
+    for ($i = 0; $i -lt $logical.Count; $i++) {
+        $v = $logical[$i]
+        if ($dynamic[$i]) {
+            # A dynamic value can't be reproduced by the raw-line model; keep it
+            # as a single placeholder argument.
+            $parts.Add($v)
+            $dynOut.Add($true)
+            continue
+        }
+        if ($v -eq '') { continue }  # 5.1 drops empty-string arguments
+        if ($v -match '[ \t]') {
+            $parts.Add('"' + $v + '"')
+        }
+        else {
+            $parts.Add($v)
+        }
+        $dynOut.Add($false)
+    }
+    $raw = $parts -join ' '
+    $argv = ConvertFrom-CommandLineToArgvW -CmdLine $raw
+
+    # Recompute the dynamic flags positionally: a placeholder survives as its
+    # own argument; CommandLineToArgvW can only merge/split static arguments.
+    $dynFinal = New-Object System.Collections.Generic.List[bool]
+    for ($k = 0; $k -lt $argv.Count; $k++) {
+        $dynFinal.Add($argv[$k] -eq '<dynamic>')
+    }
+
+    return @{
+        Argv    = @($argv)
+        Dynamic = @($dynFinal)
+        Reject  = $null
+    }
+}
+
 function Get-PowerShellCommands {
     param(
         [string]$Command,
