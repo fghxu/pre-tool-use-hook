@@ -145,7 +145,10 @@ $extraSuites = @(
     # PowerShell-only routing, SubResult.Command text kept, 5.1/7 table parity)
     # + the XML suite under powershell.exe 5.1 AND pwsh 7.
     # Design: docs/superpowers/specs/2026-12-20/powershell-alias-routing-design.md
-    @{ Name = 'ps-alias';              File = (Join-Path $repoRoot 'test\config\ps-alias\Run-Tests.ps1'); Args = @() }
+    @{ Name = 'ps-alias';              File = (Join-Path $repoRoot 'test\config\ps-alias\Run-Tests.ps1'); Args = @() },
+    # Bash AST suite (S0-S7). Its own runner executes every XML slice under
+    # powershell.exe 5.1 and pwsh 7; register it exactly once here.
+    @{ Name = 'bash-ast';              File = (Join-Path $repoRoot 'test\config\bash-ast\Run-Tests.ps1'); Args = @() }
 )
 if ($Filter) {
     $extraSuites = @($extraSuites | Where-Object { $_.Name -like "*$Filter*" })

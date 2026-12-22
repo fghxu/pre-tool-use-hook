@@ -1816,6 +1816,12 @@ function Resolve-Command {
         $delName = $firstToken.Trim()
         try { $delName = [System.IO.Path]::GetFileNameWithoutExtension($delName) } catch { }
         $delNameLower = $delName.ToLowerInvariant()
+        # Section 9.3 item 2 (D-10 item 4): for the POSIX deleters rm/rmdir/
+        # unlink every remaining word is a target (no path-signal filter), a
+        # target containing '$' or a glob character asks, and a relative target
+        # asks when the call also changed folder. Remove-Item/del/erase/ri/rd/
+        # clear-content keep today's rules (there "rm" may be the alias).
+        $isPosixDeleter = $delNameLower -in @('rm', 'rmdir', 'unlink')
         if ($script:PathPolicyDeleters -contains $delNameLower) {
             # --- Target extraction (quote-aware tokenizer, shared from Parser.ps1) ---
             $argTokens = @(Split-GuardTokens $rest)
@@ -1844,8 +1850,12 @@ function Resolve-Command {
                     # Other flags (-Recurse, -Force, ...): ignored data.
                 }
                 else {
+                    if ($isPosixDeleter) {
+                        # Section 9.3 item 2: every remaining word is a target.
+                        $targets += $t
+                    }
                     # Bare token: a target only if it carries a path signal.
-                    if ($t -match '^[A-Za-z]:[\\/]' -or $t.Contains('\') -or $t.Contains('/') -or $t.StartsWith('~') -or $t -match '\.[A-Za-z0-9]+$') {
+                    elseif ($t -match '^[A-Za-z]:[\\/]' -or $t.Contains('\') -or $t.Contains('/') -or $t.StartsWith('~') -or $t -match '\.[A-Za-z0-9]+$') {
                         $targets += $t
                     }
                 }
@@ -1869,6 +1879,24 @@ function Resolve-Command {
                 $fsTargets += $tg
             }
             $targets = $fsTargets
+
+            # Section 9.3 item 2 (D-10 item 4): POSIX-deleter hard asks. A glob
+            # or '$' operand has an unknown expansion, and a relative operand is
+            # unresolvable once the call has changed folder.
+            if ($isPosixDeleter) {
+                foreach ($tg in $targets) {
+                    if ($tg.Contains('$') -or $tg -match '[*?\[\]{}]') {
+                        return New-ResolutionResult -Decision "ask" `
+                            -Reason "delete of dynamic or globbed target: $tg (high risk)" `
+                            -MatchedPattern $delName -Risk "high" -Tier "modifying"
+                    }
+                    if ($script:CwdChangedInCall -and $tg -notmatch '^/' -and $tg -notmatch '^[A-Za-z]:[\\/]' -and -not $tg.StartsWith('~')) {
+                        return New-ResolutionResult -Decision "ask" `
+                            -Reason "delete of relative target after folder change: $tg (high risk)" `
+                            -MatchedPattern $delName -Risk "high" -Tier "modifying"
+                    }
+                }
+            }
 
             # No target extracted -> do NOT decide; fall through to existing tiers.
             if ($targets.Count -gt 0) {

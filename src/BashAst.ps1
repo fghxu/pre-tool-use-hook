@@ -1,0 +1,1118 @@
+# Bash AST sidecar session and front end. Syntax stays in Python; policy stays
+# in the existing PowerShell resolver and path-policy ladder.
+
+function Resolve-BashAstInlinePython {
+    <#
+    .SYNOPSIS
+        Review M5: in AST mode the -c code word is a proven-static argument, so
+        hand it verbatim to the inline Python checker and skip the raw-token
+        shell-invariance test. Returns $null when the invocation is not a -c
+        form (script/stdin keep the normal Resolve-Command path).
+    #>
+    param($Invocation, [string[]]$Argv, [bool[]]$Static, $Config)
+    $sp = Get-SafePythonConfig -Config $Config
+    if (-not $sp -or -not $sp.Enabled) { return $null }
+    $mode = 'none'
+    $codeIndex = -1
+    $bundledOffset = -1
+    $isolated = $false
+    $inspect = $false
+    $i = 1
+    while ($i -lt $Argv.Count) {
+        $arg = "$($Argv[$i])"
+        if ($arg -eq '-c') { $mode = 'c'; if (($i + 1) -lt $Argv.Count) { $codeIndex = $i + 1 }; break }
+        if ($arg -eq '-m') { $mode = 'script'; break }
+        if ($arg -eq '--') {
+            if (($i + 1) -lt $Argv.Count) { $mode = 'script' }
+            break
+        }
+        if ($arg.StartsWith('--')) { $i++; continue }
+        if ($arg.StartsWith('-') -and $arg.Length -gt 1) {
+            $chars = $arg.Substring(1)
+            $found = $false
+            for ($j = 0; $j -lt $chars.Length; $j++) {
+                $ch = "$($chars[$j])"
+                if ($ch -eq 'c') {
+                    $mode = 'c'
+                    if ($j -lt ($chars.Length - 1)) {
+                        # -cCODE bundled: the code is the remainder of this word.
+                        $codeIndex = $i
+                        $bundledOffset = $j + 2
+                    }
+                    elseif (($i + 1) -lt $Argv.Count) { $codeIndex = $i + 1 }
+                    $found = $true
+                    break
+                }
+                if ($ch -eq 'I' -or $ch -eq 'P') { $isolated = $true }
+                if ($ch -eq 'i') { $inspect = $true }
+            }
+            if ($found) { break }
+            $i++
+            continue
+        }
+        $mode = 'script'
+        break
+    }
+    if ($inspect) {
+        return (New-BashAstAsk -Command $Invocation.canonical -Reason 'python -i reads further code from stdin (fail-closed)')
+    }
+    if ($mode -ne 'c') { return $null }
+    if ($codeIndex -lt 0 -or $codeIndex -ge $Argv.Count) {
+        return (New-BashAstAsk -Command $Invocation.canonical -Reason 'python -c has no code argument')
+    }
+    if (-not [bool]$Static[$codeIndex]) {
+        return (New-BashAstAsk -Command $Invocation.canonical -Reason 'python -c code argument is dynamic')
+    }
+    $code = if ($bundledOffset -ge 0) { "$($Argv[$codeIndex])".Substring($bundledOffset) } else { "$($Argv[$codeIndex])" }
+    $inv = @{ IsIsolated = [bool]$isolated }
+    $res = Invoke-InlinePythonCheck -Command $Invocation.canonical -Code $code -Inv $inv -Config $Config
+    return [PSCustomObject]@{
+        Command        = $Invocation.canonical
+        Decision       = $res.Decision
+        Reason         = $res.Reason
+        MatchedPattern = $res.MatchedPattern
+        Risk           = $res.Risk
+        Tier           = $res.Tier
+        Origin         = 'bash-ast'
+        Argv           = [string[]]$Invocation.argv
+        ArgvStatic     = [bool[]]$Invocation.argv_static
+        RemoteHost     = $Invocation.RemoteHost
+        DisplayText    = $Invocation.DisplayText
+        Line           = [int]$Invocation.line
+    }
+}
+
+function New-BashAstSession {
+    param($Config)
+    $settings = $Config._compiled.bashAst
+    $session = [PSCustomObject]@{
+        Config = $Config
+        Settings = $settings
+        Process = $null
+        Reader = $null
+        Writer = $null
+        Started = [DateTime]::UtcNow
+        Requests = 0
+        Failed = $false
+        FailureReason = ''
+        NextId = 0
+        Cwd = "$($Config._cwd)"
+        RemoteCwd = '~'
+        LocalCwd = "$($Config._cwd)"
+        Variables = @{}
+        Functions = @{}
+        FunctionBodies = @{}
+        PipelineIndex = 0
+    }
+    return $session
+}
+
+function Stop-BashAstSession {
+    param($Session)
+    if ($null -eq $Session) { return }
+    try {
+        if ($Session.Writer) { $Session.Writer.Dispose() }
+    } catch { }
+    try {
+        if ($null -ne $Session.Process -and -not $Session.Process.HasExited) { $Session.Process.Kill() }
+    } catch { }
+    try {
+        if ($Session.Process) { $Session.Process.Dispose() }
+    } catch { }
+}
+
+function Invoke-BashAstRequest {
+    param($Session, [string]$Text)
+    if ($null -eq $Session -or $Session.Failed) { throw 'bash parser unavailable' }
+    $settings = $Session.Settings
+    $elapsed = [DateTime]::UtcNow - $Session.Started
+    if ($elapsed.TotalMilliseconds -ge [int]$settings.max_wall_ms) {
+        $Session.Failed = $true
+        $Session.FailureReason = 'bash parser unavailable: wall-clock budget exceeded'
+        throw $Session.FailureReason
+    }
+    if ($Session.Requests -ge [int]$settings.max_requests_per_call) {
+        $Session.Failed = $true
+        $Session.FailureReason = 'bash parser unavailable: request budget exceeded'
+        throw $Session.FailureReason
+    }
+    if ($script:BashAstOverride) {
+        $Session.Requests++
+        try {
+            $answer = & $script:BashAstOverride $Text
+            if ($null -eq $answer) { throw 'empty sidecar answer' }
+            return $answer
+        }
+        catch {
+            $Session.Failed = $true
+            $Session.FailureReason = "bash parser unavailable: $($_.Exception.Message)"
+            throw $Session.FailureReason
+        }
+    }
+    if ($null -eq $Session.Process) {
+        $executable = "$($settings.executable)"
+        if (-not $executable) {
+            $defaultPython = Join-Path $HOME '.pretoolhook/venv-bash-ast/Scripts/python.exe'
+            if (Test-Path $defaultPython) { $executable = $defaultPython }
+        }
+        if (-not $executable -or -not (Test-Path $executable)) {
+            $Session.Failed = $true
+            $Session.FailureReason = 'bash parser unavailable: Python interpreter not found'
+            throw $Session.FailureReason
+        }
+        $sidecar = Join-Path $PSScriptRoot 'bash_ast.py'
+        $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+        $startInfo.FileName = $executable
+        $startInfo.Arguments = "-I -X utf8 `"$sidecar`""
+        $startInfo.UseShellExecute = $false
+        $startInfo.RedirectStandardInput = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $startInfo.CreateNoWindow = $true
+        $process = [System.Diagnostics.Process]::new()
+        $process.StartInfo = $startInfo
+        try {
+            if (-not $process.Start()) { throw 'sidecar start failed' }
+            $Session.Process = $process
+            $Session.Writer = $process.StandardInput
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $Session.Reader = [System.IO.StreamReader]::new($process.StandardOutput.BaseStream, $utf8)
+            $hello = '{"op":"hello"}'
+            $bytes = $utf8.GetBytes($hello + "`n")
+            $Session.Writer.BaseStream.Write($bytes, 0, $bytes.Length)
+            $Session.Writer.BaseStream.Flush()
+            $readTask = $Session.Reader.ReadLineAsync()
+            if (-not $readTask.Wait([int]$settings.startup_timeout_ms)) { throw 'sidecar startup timeout' }
+            $helloAnswer = $readTask.Result | ConvertFrom-Json
+            if (-not $helloAnswer.ok -or $helloAnswer.protocol -ne 1) { throw 'sidecar handshake failed' }
+            foreach ($name in @('tree_sitter', 'tree_sitter_bash')) {
+                if ("$($helloAnswer.versions.$name)" -ne "$($settings.expected_versions.$name)") {
+                    throw "sidecar version mismatch for $name"
+                }
+            }
+            if ($settings.tree_sitter_bash_path) {
+                $versionFile = Join-Path $settings.tree_sitter_bash_path 'tree-sitter.json'
+                if (Test-Path $versionFile) {
+                    $clone = Get-Content $versionFile -Raw | ConvertFrom-Json
+                    if ("$($clone.version)" -ne "$($settings.expected_versions.tree_sitter_bash)") {
+                        throw 'tree-sitter-bash clone version mismatch'
+                    }
+                }
+            }
+        }
+        catch {
+            try { if (-not $process.HasExited) { $process.Kill() } } catch { }
+            $Session.Failed = $true
+            $Session.FailureReason = "bash parser unavailable: $($_.Exception.Message)"
+            throw $Session.FailureReason
+        }
+    }
+    $Session.Requests++
+    $Session.NextId++
+    $id = "r$($Session.NextId)"
+    $request = [PSCustomObject]@{ id = $id; text = $Text } | ConvertTo-Json -Compress -Depth 5
+    try {
+        $utf8 = [System.Text.UTF8Encoding]::new($false)
+        $bytes = $utf8.GetBytes($request + "`n")
+        $Session.Writer.BaseStream.Write($bytes, 0, $bytes.Length)
+        $Session.Writer.BaseStream.Flush()
+        $readTask = $Session.Reader.ReadLineAsync()
+        $remaining = [int]$settings.max_wall_ms - [int][Math]::Floor(([DateTime]::UtcNow - $Session.Started).TotalMilliseconds)
+        $timeout = [Math]::Min([int]$settings.request_timeout_ms, $remaining)
+        if ($timeout -lt 1 -or -not $readTask.Wait($timeout)) { throw 'sidecar request timeout' }
+        $line = $readTask.Result
+        if ($null -eq $line) { throw 'sidecar closed output' }
+        $answer = $line | ConvertFrom-Json
+        if ("$($answer.id)" -ne $id) { throw 'sidecar response id mismatch' }
+        return $answer
+    }
+    catch {
+        try { if (-not $Session.Process.HasExited) { $Session.Process.Kill() } } catch { }
+        $Session.Failed = $true
+        $Session.FailureReason = "bash parser unavailable: $($_.Exception.Message)"
+        throw $Session.FailureReason
+    }
+}
+
+function ConvertTo-BashAstInvocation {
+    param($Invocation)
+    return $Invocation
+}
+
+function Get-BashAst {
+    param($Session, [string]$Text)
+    $answer = Invoke-BashAstRequest -Session $Session -Text $Text
+    if ($answer.ok) {
+        $normalized = @()
+        foreach ($invocation in @($answer.invocations)) {
+            $normalized += ConvertTo-BashAstInvocation -Invocation $invocation
+        }
+        $answer.invocations = $normalized
+    }
+    return $answer
+}
+
+function New-BashAstAsk {
+    param([string]$Command, [string]$Reason, [string]$DisplayText = '')
+    return [PSCustomObject]@{
+        Command = $Command
+        Decision = 'ask'
+        Reason = $Reason
+        MatchedPattern = 'bash-ast'
+        Risk = 'unknown'
+        Tier = 'unclassified'
+        Origin = 'bash-ast'
+        Argv = @()
+        ArgvStatic = @()
+        RemoteHost = $null
+        DisplayText = $DisplayText
+        Line = 1
+    }
+}
+
+function New-BashAstResult {
+    param($Invocation, [string]$Command, [string]$Decision, [string]$Reason, [string]$Tier = 'read_only', [string]$MatchedPattern = $null, [string]$Risk = 'none')
+    $display = "$($Invocation.DisplayText) $Command".Trim()
+    return [PSCustomObject]@{
+        Command = $Command
+        Decision = $Decision
+        Reason = $Reason
+        MatchedPattern = $MatchedPattern
+        Risk = $Risk
+        Tier = $Tier
+        Origin = 'bash-ast'
+        Argv = [string[]]@($Invocation.argv)
+        ArgvStatic = [bool[]]@($Invocation.argv_static)
+        RemoteHost = $Invocation.RemoteHost
+        DisplayText = $display
+        Line = [int]$Invocation.line
+    }
+}
+
+function New-BashAstAllow {
+    param($Invocation, [string]$Command, [string]$Reason, [string]$Tier = 'read_only', [string]$MatchedPattern = $null, [string]$Risk = 'none')
+    return New-BashAstResult -Invocation $Invocation -Command $Command -Decision 'allow' -Reason $Reason -Tier $Tier -MatchedPattern $MatchedPattern -Risk $Risk
+}
+
+function Resolve-BashAstPath {
+    param([string]$Path, $Config, [bool]$Remote, [string]$Cwd, [string]$Verb = 'file write to')
+    if ($Path -match '^/dev/(null|stdout|stderr|fd/[0-9]+)$') {
+        return [PSCustomObject]@{ Decision = 'allow'; Risk = 'none'; Reason = "discard target $Path"; Target = $Path }
+    }
+    if (-not $Remote -and $Config._systemPathRegex -and $Path -match '^(?i)nul$') {
+        return [PSCustomObject]@{ Decision = 'allow'; Risk = 'none'; Reason = "discard target $Path"; Target = $Path }
+    }
+    $normalized = $Path -replace '\\', '/'
+    if ($normalized -match '^/dev/(null|stdout|stderr|fd/[0-9]+)$') {
+        return [PSCustomObject]@{ Decision = 'allow'; Risk = 'none'; Reason = "discard target $Path"; Target = $Path }
+    }
+    $homePrefix = $false
+    $absolute = $normalized.StartsWith('/')
+    if ($normalized -eq '~' -or $normalized.StartsWith('~/')) {
+        $homePrefix = $true
+        $normalized = $normalized.Substring(1)
+        $absolute = $false
+    }
+    elseif (-not $absolute -and $Remote) {
+        $normalized = "$Cwd/$normalized"
+        $absolute = $normalized.StartsWith('/')
+        $homePrefix = $normalized -eq '~' -or $normalized.StartsWith('~/')
+        if ($homePrefix) { $normalized = $normalized.Substring(1); $absolute = $false }
+    }
+    elseif (-not $absolute -and -not $Remote -and -not ($normalized -match '^[A-Za-z]:')) {
+        $normalized = "$Cwd/$normalized"
+        $absolute = $normalized.StartsWith('/')
+    }
+    $parts = @()
+    foreach ($part in ($normalized -split '/')) {
+        if (-not $part -or $part -eq '.') { continue }
+        if ($part -eq '..') {
+            if ($parts.Count -eq 0) {
+                if ($homePrefix -or $absolute) { return [PSCustomObject]@{ Decision = 'ask'; Risk = 'high'; Reason = "path climbs above allowed root: $Path"; Target = $Path } }
+                $parts += '..'
+            }
+            elseif ($parts[-1] -ne '..') { $parts = @($parts | Select-Object -SkipLast 1) }
+            else { $parts += '..' }
+        }
+        else { $parts += $part }
+    }
+    $normalized = ($parts -join '/')
+    if ($homePrefix) { $normalized = "~/$normalized" }
+    elseif ($absolute) { $normalized = "/$normalized" }
+    if ($normalized.StartsWith('/')) {
+        if ($Config._systemPathRegex -and $normalized -match $Config._systemPathRegex) {
+            return [PSCustomObject]@{ Decision = 'ask'; Risk = 'high'; Reason = "redirect to system path ($normalized) (high risk)"; Target = $normalized }
+        }
+        if ($normalized -match '^/tmp/|^/var/tmp/') {
+            return [PSCustomObject]@{ Decision = 'allow'; Risk = 'low'; Reason = "redirect to temp path ($normalized) (low risk)"; Target = $normalized }
+        }
+        $policyPath = $normalized
+    }
+    elseif ($normalized -match '^[A-Za-z]:') {
+        $policyPath = $normalized -replace '/', '\'
+    }
+    else {
+        $policyPath = $normalized
+    }
+    if ($Remote) {
+        if ($normalized -match '^/tmp/|^/var/tmp/') {
+            return [PSCustomObject]@{ Decision = 'allow'; Risk = 'low'; Reason = "redirect to temp path ($normalized) (low risk)"; Target = $normalized }
+        }
+        if ($Config._systemPathRegex -and $normalized -match $Config._systemPathRegex) {
+            return [PSCustomObject]@{ Decision = 'ask'; Risk = 'high'; Reason = "redirect to system path ($normalized) (high risk)"; Target = $normalized }
+        }
+        if ($normalized -match '^/tmp/|^~/' -or ($normalized -notmatch '^/' -and $Cwd -eq '~')) {
+            return [PSCustomObject]@{ Decision = 'allow'; Risk = 'low'; Reason = "redirect to editable path ($normalized)"; Target = $normalized }
+        }
+        if ($normalized -match '^/tmp/') {
+            return [PSCustomObject]@{ Decision = 'allow'; Risk = 'low'; Reason = "redirect to temp path ($normalized) (low risk)"; Target = $normalized }
+        }
+        return [PSCustomObject]@{ Decision = 'ask'; Risk = 'medium'; Reason = "redirect to non-editable path ($normalized) (modifying)"; Target = $normalized }
+    }
+    return Resolve-PathPolicy -Path $policyPath -Config $Config -Verb $Verb
+}
+
+function Resolve-BashAstRedirects {
+    param($Invocation, $Config, [bool]$Remote, [string]$Cwd)
+    $results = @()
+    foreach ($redirect in @($Invocation.redirects)) {
+        if ($redirect.kind -in @('heredoc', 'herestring', 'read', 'dup')) { continue }
+        if (-not $redirect.target_static) {
+            $results += New-BashAstAsk -Command $Invocation.canonical -Reason "dynamic redirect target: $($redirect.target)"
+            continue
+        }
+        $policy = Resolve-BashAstPath -Path $redirect.target -Config $Config -Remote $Remote -Cwd $Cwd -Verb 'output redirect to'
+        $pseudo = [PSCustomObject]@{
+            Command = $Invocation.canonical
+            Decision = $policy.Decision
+            Reason = $policy.Reason
+            MatchedPattern = 'redirection-target'
+            Risk = $policy.Risk
+            Tier = if ($policy.Decision -eq 'ask') { 'modifying' } elseif ($policy.Reason -match 'temp|editable|current') { 'editable_path' } else { 'read_only' }
+            Origin = 'bash-ast'
+            DisplayText = $Invocation.DisplayText
+            Line = [int]$redirect.line
+        }
+        $results += $pseudo
+    }
+    return $results
+}
+
+function Resolve-BashAstDeletion {
+    param($Invocation, $Config, [bool]$Remote, [string]$Cwd)
+    if ($Invocation.head -notin @('rm', 'rmdir', 'unlink')) { return @() }
+    $targets = @()
+    $options = $true
+    for ($i = 1; $i -lt @($Invocation.argv).Count; $i++) {
+        $arg = "$($Invocation.argv[$i])"
+        if ($arg -eq '--') { $options = $false; continue }
+        if ($options -and $arg.StartsWith('-')) { continue }
+        $targets += $arg
+    }
+    if ($targets.Count -eq 0) { return @() }
+    $results = @()
+    foreach ($target in $targets) {
+        $index = -1
+        for ($argIndex = 1; $argIndex -lt @($Invocation.argv).Count; $argIndex++) {
+            if ("$($Invocation.argv[$argIndex])" -ceq $target) { $index = $argIndex; break }
+        }
+        $static = if ($index -ge 0 -and $index -lt @($Invocation.argv_static).Count) { [bool]$Invocation.argv_static[$index] } else { $true }
+        $glob = if ($index -ge 0 -and $index -lt @($Invocation.argv_glob).Count) { [bool]$Invocation.argv_glob[$index] } else { $false }
+        if (-not $static -or $glob -or $target -match '[$*?\[\]{}]') {
+            $results += New-BashAstAsk -Command $Invocation.canonical -Reason "dynamic or glob deletion target: $target"
+            continue
+        }
+        $policy = Resolve-BashAstPath -Path $target -Config $Config -Remote $Remote -Cwd $Cwd -Verb 'delete of'
+        if ($policy.Decision -eq 'ask') {
+            $results += New-BashAstAsk -Command $Invocation.canonical -Reason $policy.Reason
+        }
+        else {
+            $results += New-BashAstAllow -Invocation $Invocation -Command $Invocation.canonical -Reason $policy.Reason -Tier 'editable_delete' -MatchedPattern $Invocation.head -Risk 'low'
+        }
+    }
+    return $results
+}
+
+function Copy-BashAstArgvSlice {
+    param($Invocation, [int]$Start)
+    $argv = @($Invocation.argv)
+    $static = @($Invocation.argv_static)
+    $glob = @($Invocation.argv_glob)
+    $count = [Math]::Max(0, $argv.Count - $Start)
+    $outArgv = @(); $outStatic = @(); $outGlob = @()
+    for ($i = 0; $i -lt $count; $i++) {
+        $outArgv += $argv[$Start + $i]
+        $outStatic += $(if ($Start + $i -lt $static.Count) { [bool]$static[$Start + $i] } else { $false })
+        $outGlob += $(if ($Start + $i -lt $glob.Count) { [bool]$glob[$Start + $i] } else { $false })
+    }
+    return [PSCustomObject]@{ argv = $outArgv; argv_static = $outStatic; argv_glob = $outGlob; argv_indirect = @($Invocation.argv_indirect | Select-Object -Skip $Start) }
+}
+
+function New-BashAstInnerInvocation {
+    param($Invocation, [int]$Start, [string]$DisplayText = '', [string]$RemoteHost = $null)
+    $slice = Copy-BashAstArgvSlice -Invocation $Invocation -Start $Start
+    $args = $slice.argv
+    return [PSCustomObject]@{
+        head = $(if ($args.Count) { $args[0] } else { '' })
+        argv = [string[]]$args
+        argv_static = [bool[]]$slice.argv_static
+        argv_glob = [bool[]]$slice.argv_glob
+        argv_indirect = [bool[]]$slice.argv_indirect
+        head_static = $(if ($args.Count) { [bool]$slice.argv_static[0] } else { $false })
+        canonical = ($args -join ' ')
+        assignments = @()
+        redirects = @($Invocation.redirects)
+        stdin = @($Invocation.stdin)
+        context = @($Invocation.context)
+        arith = @($Invocation.arith)
+        test_names = @($Invocation.test_names)
+        DisplayText = $DisplayText
+        line = $Invocation.line
+        RemoteHost = $RemoteHost
+    }
+}
+
+function Test-BashAstVariableName {
+    param([string]$Name, [bool]$AllowSubscript = $false)
+    if ($Name -match '^[A-Za-z_][A-Za-z0-9_]*$') { return $true }
+    if ($AllowSubscript -and $Name -match '^[A-Za-z_][A-Za-z0-9_]*\[[0-9]+\]$') { return $true }
+    return $false
+}
+
+function Record-BashAstVariable {
+    param($Session, [string]$Name, [string]$Value, [bool]$Static, [string]$Via = 'assignment', [bool]$Subscript = $false, [bool]$Numeric = $false)
+    $numeric = ($Numeric -or ($Static -and $Value -match '^-?[0-9]+([.][0-9]+)?$'))
+    $Session.Variables[$Name] = [PSCustomObject]@{
+        name = $Name
+        value = $Value
+        static = $Static
+        via = $Via
+        subscript = $Subscript
+        numeric = $numeric
+    }
+}
+
+function Test-BashAstArithmetic {
+    param($Invocation, $Session, [string]$Command)
+    $asks = @()
+    $settings = $Session.Settings
+    $numericSpecial = @('#', '?', '$$', '!', 'RANDOM', 'SRANDOM', 'SECONDS', 'EPOCHSECONDS', 'LINENO', 'BASHPID', 'PPID', 'UID', 'EUID', 'OPTIND')
+    # test/[ with -eq -gt ... are integer comparisons, not arithmetic contexts
+    # (design 8.4.8 "Not affected"). The sidecar emits test_arith for both forms.
+    $head = "$($Invocation.head)"
+    $skipTestArith = ($head -eq '[' -or $head -eq 'test')
+    foreach ($arith in @($Invocation.arith)) {
+        if ($skipTestArith -and "$($arith.kind)" -eq 'test_arith') { continue }
+        if ($Invocation.kind -eq 'arith' -and "$($arith.kind)" -eq 'for (( ))') {
+            foreach ($operand in @($arith.operands)) {
+                if ($operand.type -eq 'name') {
+                    Record-BashAstVariable -Session $Session -Name $operand.value -Value '0' -Static $true -Via 'for_counter'
+                }
+            }
+        }
+        foreach ($operand in @($arith.operands)) {
+            $type = "$($operand.type)"
+            $value = "$($operand.value)"
+            if ($type -in @('string', 'substitution', 'indirect')) {
+                $asks += New-BashAstAsk -Command $Command -Reason 'text is evaluated as arithmetic'
+                continue
+            }
+            if ($type -eq 'name') {
+                $name = $value
+                if ($Session.Variables.ContainsKey($name)) {
+                    $assigned = $Session.Variables[$name]
+                    if ($assigned.via -in @('printf', 'read', 'mapfile', 'readarray', 'getopts', 'wait')) {
+                        $asks += New-BashAstAsk -Command $Command -Reason "value of $name is evaluated as arithmetic"
+                        continue
+                    }
+                    if ($settings.arithmetic_values -eq 'strict') {
+                        if (-not $assigned.numeric) {
+                            $asks += New-BashAstAsk -Command $Command -Reason "value of $name is evaluated as arithmetic"
+                            continue
+                        }
+                    }
+                    elseif ($assigned.static -and "$($assigned.value)" -match '\[|\$|`') {
+                        # lenient: static text containing [ $ or backtick asks
+                        $asks += New-BashAstAsk -Command $Command -Reason "value of $name is evaluated as arithmetic"
+                        continue
+                    }
+                }
+                elseif ($settings.arithmetic_values -eq 'strict' -and $name -notin $numericSpecial) {
+                    $asks += New-BashAstAsk -Command $Command -Reason "value of $name is evaluated as arithmetic"
+                }
+            }
+        }
+    }
+    return $asks
+}
+
+function Expand-BashInvocation {
+    param($Invocation, $Session, [bool]$Remote = $false, [string]$RemoteHost = $null, [int]$Depth = 0, [AllowNull()][string]$Cwd = '')
+    $config = $Session.Config
+    $settings = $Session.Settings
+    $cwdProvided = $PSBoundParameters.ContainsKey('Cwd')
+    $workingCwd = if ($cwdProvided -and $null -ne $Cwd) { $Cwd } elseif ($Remote) { $Session.RemoteCwd } else { $Session.LocalCwd }
+    if ($Depth -gt [int]$settings.max_depth) {
+        return ,(New-BashAstAsk -Command $Invocation.canonical -Reason "bash wrapper depth exceeded (max_depth=$($settings.max_depth))")
+    }
+    $argv = @($Invocation.argv)
+    $static = @($Invocation.argv_static)
+    $glob = @($Invocation.argv_glob)
+    $indirect = @($Invocation.argv_indirect)
+    $results = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($assignment in @($Invocation.assignments)) {
+        $name = "$($assignment.name)"
+        if (Test-DeniedEnvVarName -Name $name) {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "denied env var assignment: $name")) | Out-Null
+        }
+        if ($assignment.subscript) {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'array subscript assignment is arithmetic')) | Out-Null
+        }
+        if ($name -in @('RANDOM', 'SRANDOM', 'OPTIND', 'HISTCMD') -and "$($assignment.value)" -match '\[|\$|`|\(') {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "assignment-time arithmetic on $name")) | Out-Null
+        }
+        Record-BashAstVariable -Session $Session -Name $name -Value "$($assignment.value)" -Static ([bool]$assignment.static) -Via $(if ($assignment.via) { $assignment.via } else { 'assignment' }) -Subscript ([bool]$assignment.subscript)
+    }
+
+    if ($Invocation.kind -eq 'declaration') {
+        $isNameReference = $false
+        for ($i = 1; $i -lt $argv.Count; $i++) {
+            if ($argv[$i] -in @('-n', '--name')) { $isNameReference = $true }
+        }
+        if ($isNameReference) {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'declare name reference is dynamic')) | Out-Null
+        }
+        for ($i = 1; $i -lt $argv.Count; $i++) {
+            $arg = "$($argv[$i])"
+            if ($arg.StartsWith('-')) { continue }
+            if (-not $static[$i]) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'dynamic declaration argument')) | Out-Null
+                continue
+            }
+            if ($arg -match '^([A-Za-z_][A-Za-z0-9_]*)(\[.*\])?(\+?=)(.*)$') {
+                $name = $Matches[1]
+                if (Test-DeniedEnvVarName -Name $name) {
+                    $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "denied env var declaration: $name")) | Out-Null
+                }
+                if ($Matches[2]) {
+                    $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'declaration name has a subscript')) | Out-Null
+                }
+                $value = $Matches[4]
+                Record-BashAstVariable -Session $Session -Name $name -Value $value -Static $true -Via $Invocation.head
+                if ($Invocation.head -in @('declare', 'typeset', 'local') -and $argv -contains '-i' -and $value -match '\[|\$|`|\(') {
+                    $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'text is evaluated as arithmetic')) | Out-Null
+                }
+            }
+            elseif (-not (Test-BashAstVariableName -Name $arg -AllowSubscript $true)) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'variable name with subscript or expansion')) | Out-Null
+            }
+        }
+    }
+
+    if ($Invocation.head -in @('printf', 'read', 'mapfile', 'readarray', 'getopts')) {
+        for ($i = 1; $i -lt $argv.Count; $i++) {
+            $option = "$($argv[$i])"
+            $takesName = ($option -eq '-v') -or ($Invocation.head -eq 'read' -and $option -eq '-a') -or ($Invocation.head -in @('mapfile', 'readarray') -and $option -eq '-C')
+            if ($takesName) {
+                if (($i + 1) -ge $argv.Count) {
+                    $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'missing variable assignment name')) | Out-Null
+                }
+                else {
+                    $name = "$($argv[$i + 1])"
+                    if (-not $static[$i + 1] -or -not (Test-BashAstVariableName -Name $name -AllowSubscript $true) -or (Test-DeniedEnvVarName -Name $name)) {
+                        $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "invalid or denied variable assignment name: $name")) | Out-Null
+                    }
+                    $value = if ($Invocation.head -eq 'printf' -and ($i + 2) -lt $argv.Count) { "$($argv[$i + 2])" } else { '' }
+                    $valueStatic = if ($Invocation.head -eq 'printf' -and ($i + 2) -lt $argv.Count) { [bool]$static[$i + 2] } else { $false }
+                    Record-BashAstVariable -Session $Session -Name $name -Value $value -Static $valueStatic -Via $Invocation.head
+                    $i++
+                }
+            }
+            elseif ($Invocation.head -eq 'read' -and -not $option.StartsWith('-')) {
+                $name = $option
+                if (-not $static[$i] -or -not (Test-BashAstVariableName -Name $name -AllowSubscript $true) -or (Test-DeniedEnvVarName -Name $name)) {
+                    $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "invalid or denied variable assignment name: $name")) | Out-Null
+                }
+                Record-BashAstVariable -Session $Session -Name $name -Value '' -Static $false -Via 'read'
+            }
+        }
+    }
+
+    if ($Invocation.kind -eq 'test' -or $Invocation.head -in @('test', '[', '[[')) {
+        $names = @($Invocation.test_names)
+        if ($names.Count -eq 0) {
+            for ($i = 1; $i -lt $argv.Count; $i++) {
+                if ($argv[$i] -in @('-v', '-R') -and ($i + 1) -lt $argv.Count) {
+                    $names += [PSCustomObject]@{ op = $argv[$i]; value = "$($argv[$i + 1])"; static = [bool]$static[$i + 1] }
+                    $i++
+                }
+            }
+        }
+        foreach ($name in $names) {
+            $value = "$($name.value)"
+            if (-not $name.static -or -not (Test-BashAstVariableName -Name $value -AllowSubscript $true) -or $value -match '\[|\$|\(') {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "dynamic test name: $value")) | Out-Null
+            }
+        }
+    }
+
+    for ($i = 0; $i -lt $indirect.Count; $i++) {
+        if ($indirect[$i]) {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'indirect variable reference')) | Out-Null
+        }
+    }
+    foreach ($arithAsk in @(Test-BashAstArithmetic -Invocation $Invocation -Session $Session -Command $Invocation.canonical)) {
+        $results.Add($arithAsk) | Out-Null
+    }
+
+    if ($Invocation.kind -in @('assignment', 'test', 'arith', 'bare_redirect')) {
+        foreach ($redirectResult in @(Resolve-BashAstRedirects -Invocation $Invocation -Config $config -Remote $Remote -Cwd $workingCwd)) { $results.Add($redirectResult) | Out-Null }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.kind -eq 'command' -and -not $Invocation.head_static) {
+        $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "dynamic command name: $($Invocation.head)")) | Out-Null
+        return $results.ToArray()
+    }
+    if ($Invocation.head -notmatch '^[A-Za-z0-9_@%+=:,./\[\]-]+$') {
+        $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "invalid command name: $($Invocation.head)")) | Out-Null
+        return $results.ToArray()
+    }
+
+    if ($Session.Functions.ContainsKey($Invocation.head)) {
+        if ($argv.Count -gt 1) {
+            $body = $Session.FunctionBodies[$Invocation.head]
+            if ($body -and $body -match '\$([1-9]|@|\*|#)|\bshift\b') {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "shell function $($Invocation.head) called with arguments")) | Out-Null
+            }
+            else {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'function arguments require expansion')) | Out-Null
+            }
+        }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -eq 'cd') {
+        if ($argv.Count -gt 1 -and $static[1]) {
+            $newCwd = "$($argv[1])"
+            if ($newCwd -eq '-') { $newCwd = $null }
+            elseif (-not $newCwd.StartsWith('/') -and -not $newCwd.StartsWith('~') -and $newCwd -notmatch '^[A-Za-z]:') {
+                $newCwd = if ($workingCwd) { "$workingCwd/$newCwd" } else { $null }
+            }
+        }
+        else { $newCwd = $null }
+        if ($Remote) { $Session.RemoteCwd = $newCwd } else { $Session.LocalCwd = $newCwd }
+        $results.Add((New-BashAstAllow -Invocation $Invocation -Command $Invocation.canonical -Reason 'cd (read-only)' -Tier 'read_only' -MatchedPattern 'cd')) | Out-Null
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -eq 'env' -and $argv.Count -gt 1) {
+        $splitIndex = -1
+        $splitCode = $null
+        for ($i = 1; $i -lt $argv.Count; $i++) {
+            $arg = "$($argv[$i])"
+            if ($arg -eq '-S' -or $arg -eq '--split-string') {
+                if (($i + 1) -lt $argv.Count) { $splitIndex = $i + 1; $splitCode = "$($argv[$i + 1])" }
+                break
+            }
+            if ($arg -match '^-S(.+)$') { $splitIndex = $i; $splitCode = $Matches[1]; break }
+            if ($arg -match '^--split-string=(.*)$') { $splitIndex = $i; $splitCode = $Matches[1]; break }
+        }
+        if ($null -ne $splitCode) {
+            if ($splitIndex + 1 -lt $argv.Count -and $splitIndex -eq ($argv.Count - 2)) { $splitCode = ($argv[$splitIndex..($argv.Count - 1)] -join ' ') }
+            $nested = BashFrontEnd -Text $splitCode -IsRemote $Remote -Cwd $workingCwd -Depth ($Depth + 1) -Config $config -Session $Session -RemoteHost $RemoteHost -Scoped
+            foreach ($item in $nested) { $results.Add($item) | Out-Null }
+            return $results.ToArray()
+        }
+        $index = 1
+        $commandCwd = $workingCwd
+        while ($index -lt $argv.Count) {
+            if ($argv[$index] -in @('-C', '--chdir')) {
+                if (($index + 1) -lt $argv.Count -and $static[$index + 1] -and "$($argv[$index + 1])".StartsWith('/')) { $commandCwd = "$($argv[$index + 1])" }
+                else { $commandCwd = $null }
+                $index += 2
+                continue
+            }
+            if ("$($argv[$index])" -match '^--chdir=') {
+                $commandCwd = if ("$($argv[$index])" -match '^--chdir=(/.*)$') { $Matches[1] } else { $null }
+                $index++
+                continue
+            }
+            if ("$($argv[$index])" -match '^[A-Za-z_][A-Za-z0-9_]*=') {
+                $name = ("$($argv[$index])" -split '=', 2)[0]
+                if (Test-DeniedEnvVarName -Name $name) { $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "denied env var assignment: $name")) | Out-Null }
+                $index++
+                continue
+            }
+            break
+        }
+        if ($index -lt $argv.Count) {
+            $inner = New-BashAstInnerInvocation -Invocation $Invocation -Start $index -DisplayText $Invocation.DisplayText -RemoteHost $RemoteHost
+            $expanded = Expand-BashInvocation -Invocation $inner -Session $Session -Remote $Remote -RemoteHost $RemoteHost -Depth ($Depth + 1) -Cwd $commandCwd
+            foreach ($item in $expanded) { $results.Add($item) | Out-Null }
+        }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -in @('sudo', 'doas')) {
+        $index = 1
+        $login = $false
+        $commandCwd = $workingCwd
+        $userSwitch = $false
+        $chdirGiven = $false
+        while ($index -lt $argv.Count) {
+            $arg = "$($argv[$index])"
+            if ($arg -in @('-s', '-i', '--login')) { $login = $true; $userSwitch = $true; $index++; continue }
+            if ($arg -in @('-u', '--user')) { $userSwitch = $true; $index += 2; continue }
+            if ($arg -in @('-D', '--chdir')) {
+                $chdirGiven = $true
+                if (($index + 1) -lt $argv.Count -and $static[$index + 1] -and "$($argv[$index + 1])".StartsWith('/')) { $commandCwd = "$($argv[$index + 1])" }
+                else { $commandCwd = $null }
+                $index += 2
+                continue
+            }
+            if ($arg -match '^--chdir=') {
+                $chdirGiven = $true
+                $commandCwd = if ($arg -match '^--chdir=(/.*)$') { $Matches[1] } else { $null }
+                $index++
+                continue
+            }
+            if ($arg -match '^-') { $index++; continue }
+            break
+        }
+        # sudo -i/-u runs as another user, so the working directory is unknown
+        # unless sudo itself was told where to run (-D/--chdir).
+        if ($userSwitch -and -not $chdirGiven) {
+            if ($Remote) { $Session.RemoteCwd = $null } else { $Session.LocalCwd = $null }
+            $workingCwd = $null
+            $commandCwd = $null
+        }
+        if ($index -lt $argv.Count) {
+            if ($login) {
+                $code = ($argv[$index..($argv.Count - 1)] -join ' ')
+                if ($commandCwd) {
+                    $nested = BashFrontEnd -Text $code -IsRemote $Remote -Cwd $commandCwd -Depth ($Depth + 1) -Config $config -Session $Session -RemoteHost $RemoteHost -Scoped
+                }
+                else {
+                    $nested = BashFrontEnd -Text $code -IsRemote $Remote -CwdUnknown -Depth ($Depth + 1) -Config $config -Session $Session -RemoteHost $RemoteHost -Scoped
+                }
+                foreach ($item in $nested) { $results.Add($item) | Out-Null }
+            }
+            else {
+                $inner = New-BashAstInnerInvocation -Invocation $Invocation -Start $index -DisplayText $Invocation.DisplayText -RemoteHost $RemoteHost
+                $expanded = Expand-BashInvocation -Invocation $inner -Session $Session -Remote $Remote -RemoteHost $RemoteHost -Depth ($Depth + 1) -Cwd $commandCwd
+                foreach ($item in $expanded) { $results.Add($item) | Out-Null }
+            }
+        }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -in @('bash', 'sh', 'dash', 'zsh', 'ksh', 'ash', 'mksh')) {
+        $index = 1
+        $code = $null
+        $scriptOperand = $null
+        while ($index -lt $argv.Count) {
+            $arg = "$($argv[$index])"
+            if ($arg -eq '--') { $index++; if ($index -lt $argv.Count) { $scriptOperand = $argv[$index] }; break }
+            if ($arg -in @('--rcfile', '--init-file')) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'shell startup file is not inspected')) | Out-Null
+                return $results.ToArray()
+            }
+            if ($arg -in @('-o', '+o', '-O', '+O')) { $index += 2; continue }
+            if ($arg -match '^-.*c') {
+                if (($index + 1) -lt $argv.Count) { $code = "$($argv[$index + 1])" }
+                break
+            }
+            if (-not $arg.StartsWith('-')) { $scriptOperand = $arg; break }
+            $index++
+        }
+        if ($scriptOperand) {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "shell script file execution not inspected: $scriptOperand")) | Out-Null
+        }
+        elseif ($code) {
+            $nested = BashFrontEnd -Text $code -IsRemote $Remote -Cwd $workingCwd -Depth ($Depth + 1) -Config $config -Session $Session -RemoteHost $RemoteHost -Scoped
+            foreach ($item in $nested) { $results.Add($item) | Out-Null }
+        }
+        elseif (@($Invocation.stdin).Count -gt 0 -or $Invocation.context -contains 'pipeline stage') {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "$($Invocation.head) reads code from stdin (fail-closed)")) | Out-Null
+        }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -eq 'ssh') {
+        $remoteHostName = $null
+        $remoteParts = @()
+        $index = 1
+        $valueOptions = @('i', 'l', 'p', 'b', 'B', 'c', 'D', 'e', 'I', 'J', 'L', 'm', 'O', 'P', 'Q', 'R', 'S', 'W', 'w')
+        while ($index -lt $argv.Count) {
+            $arg = "$($argv[$index])"
+            if ($arg -eq '--') { $index++; break }
+            if ($arg.StartsWith('-') -and $arg.Length -gt 1) {
+                $cluster = $arg.Substring(1)
+                for ($j = 0; $j -lt $cluster.Length; $j++) {
+                    $letter = $cluster[$j]
+                    if ($letter -in @('F', 'E', 'o')) {
+                        $value = if ($j + 1 -lt $cluster.Length) { $cluster.Substring($j + 1) } elseif (($index + 1) -lt $argv.Count) { $argv[++$index] } else { $null }
+                        if ($letter -eq 'F') { $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'ssh -F config file is not inspected')) | Out-Null }
+                        if ($letter -eq 'E' -and $value) {
+                            $policy = Resolve-BashAstPath -Path $value -Config $config -Remote $false -Cwd $workingCwd
+                            if ($policy.Decision -eq 'ask') { $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason $policy.Reason)) | Out-Null }
+                        }
+                        if ($letter -eq 'o' -and "$value" -match '(?i)^RemoteCommand=(.*)$') { $remoteParts += $Matches[1] }
+                        break
+                    }
+                    if ($valueOptions -contains $letter) {
+                        if ($j + 1 -eq $cluster.Length) { $index++ }
+                        break
+                    }
+                }
+                $index++
+                continue
+            }
+            $remoteHostName = $arg
+            $index++
+            break
+        }
+        if ($index -lt $argv.Count) { $remoteParts += @($argv[$index..($argv.Count - 1)]) }
+        $wrapper = [PSCustomObject]@{
+            Command = if ($remoteHostName) { "ssh $remoteHostName" } else { 'ssh' }
+            Decision = if ($config.global_modifying_strictness -eq 'strict') { 'ask' } else { 'allow' }
+            Reason = 'ssh (strictness-gated)'
+            MatchedPattern = 'ssh'
+            Risk = 'low'
+            Tier = 'strictness_gated'
+            Origin = 'bash-ast'
+            Argv = [string[]]$argv
+            ArgvStatic = [bool[]]$static
+            RemoteHost = $remoteHostName
+            DisplayText = "<ssh:$remoteHostName>"
+            Line = [int]$Invocation.line
+        }
+        $results.Add($wrapper) | Out-Null
+        if ($remoteParts.Count -gt 0) {
+            $remoteText = $remoteParts -join ' '
+            $nested = BashFrontEnd -Text $remoteText -IsRemote $true -Cwd '~' -Depth ($Depth + 1) -Config $config -Session $Session -RemoteHost $remoteHostName -Scoped
+            foreach ($item in $nested) { $results.Add($item) | Out-Null }
+        }
+        elseif (@($Invocation.stdin).Count -gt 0) {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'ssh reads code from stdin (fail-closed)')) | Out-Null
+        }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -eq 'docker' -and $argv.Count -gt 1 -and $argv[1] -eq 'exec') {
+        $index = 2
+        while ($index -lt $argv.Count -and "$($argv[$index])".StartsWith('-')) { $index += 2 }
+        if ($index -lt $argv.Count) { $index++ }
+        if ($index -lt $argv.Count) {
+            $inner = New-BashAstInnerInvocation -Invocation $Invocation -Start $index -DisplayText "<docker:$($argv[2])>" -RemoteHost $argv[2]
+            $expanded = Expand-BashInvocation -Invocation $inner -Session $Session -Remote $true -RemoteHost $argv[2] -Depth ($Depth + 1)
+            foreach ($item in $expanded) { $results.Add($item) | Out-Null }
+        }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -in @('timeout', 'nohup', 'nice', 'ionice', 'stdbuf', 'setsid', 'time', 'exec', 'builtin', 'coproc')) {
+        $index = 1
+        while ($index -lt $argv.Count -and "$($argv[$index])".StartsWith('-')) { $index++ }
+        if ($Invocation.head -eq 'timeout' -and $index -lt $argv.Count) { $index++ }
+        if ($index -lt $argv.Count) {
+            $inner = New-BashAstInnerInvocation -Invocation $Invocation -Start $index -DisplayText $Invocation.DisplayText -RemoteHost $RemoteHost
+            $expanded = Expand-BashInvocation -Invocation $inner -Session $Session -Remote $Remote -RemoteHost $RemoteHost -Depth ($Depth + 1) -Cwd $workingCwd
+            foreach ($item in $expanded) { $results.Add($item) | Out-Null }
+        }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -eq 'command') {
+        if ($argv.Count -gt 1 -and "$($argv[1])" -match '^-([vV]|[a-zA-Z]*[vV][a-zA-Z]*)$') {
+            return ,(New-BashAstAllow -Invocation $Invocation -Command $Invocation.canonical -Reason 'command lookup (read-only)' -Tier 'read_only')
+        }
+        $index = 1
+        while ($index -lt $argv.Count -and "$($argv[$index])".StartsWith('-')) { $index++ }
+        if ($index -lt $argv.Count) {
+            $inner = New-BashAstInnerInvocation -Invocation $Invocation -Start $index -DisplayText $Invocation.DisplayText -RemoteHost $RemoteHost
+            $expanded = Expand-BashInvocation -Invocation $inner -Session $Session -Remote $Remote -RemoteHost $RemoteHost -Depth ($Depth + 1) -Cwd $workingCwd
+            foreach ($item in $expanded) { $results.Add($item) | Out-Null }
+        }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -eq 'xargs') {
+        $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'xargs input comes from stdin')) | Out-Null
+        return $results.ToArray()
+    }
+    if ($Invocation.head -eq 'eval') {
+        $nested = BashFrontEnd -Text (@($argv | Select-Object -Skip 1) -join ' ') -IsRemote $Remote -Cwd $workingCwd -Depth ($Depth + 1) -Config $config -Session $Session -RemoteHost $RemoteHost
+        foreach ($item in $nested) { $results.Add($item) | Out-Null }
+        return $results.ToArray()
+    }
+    if ($Invocation.head -in @('mapfile', 'trap')) {
+        $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'command string is executed by shell builtin')) | Out-Null
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -in @('python', 'python3', 'py') -and $Remote) {
+        $isolated = $argv -contains '-I' -or $argv -contains '-P'
+        if (-not $isolated) { $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'remote Python without isolated mode')) | Out-Null }
+    }
+
+    # Inline Python (review M5): the AST already proved the -c code word is a
+    # static argument, so hand the exact word to the checker and skip the raw
+    # token shell-invariance test (which the canonical re-quoting would fail).
+    if ($Invocation.head -in @('python', 'python3', 'py') -and -not $Remote) {
+        $pyRes = Resolve-BashAstInlinePython -Invocation $Invocation -Argv $argv -Static $static -Config $config
+        if ($null -ne $pyRes) {
+            foreach ($item in @($pyRes)) { $results.Add($item) | Out-Null }
+            return $results.ToArray()
+        }
+    }
+
+    $safeDynamic = @($settings.dynamic_args_safe)
+    $builtinHeads = @('', ':', '[', '[[', 'test', 'pwd', 'set', 'true', 'false', 'cd', 'export', 'declare', 'local', 'readonly', 'typeset', 'unset', 'printf', 'read', 'mapfile', 'readarray', 'getopts', 'trap', 'command', 'eval', 'exec', 'builtin', 'source', '.')
+    if ($Invocation.head -notin $safeDynamic -and $Invocation.head -notin $builtinHeads) {
+        for ($i = 1; $i -lt $argv.Count; $i++) {
+            if (-not $static[$i]) {
+                $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "dynamic argument to $($Invocation.head)")) | Out-Null
+                break
+            }
+        }
+    }
+
+    $deletionResults = @(Resolve-BashAstDeletion -Invocation $Invocation -Config $config -Remote $Remote -Cwd $workingCwd)
+    foreach ($redirectResult in @(Resolve-BashAstRedirects -Invocation $Invocation -Config $config -Remote $Remote -Cwd $workingCwd)) { $results.Add($redirectResult) | Out-Null }
+    if ($deletionResults.Count -gt 0) {
+        foreach ($item in $deletionResults) { $results.Add($item) | Out-Null }
+        return $results.ToArray()
+    }
+
+    if ($Invocation.head -in @(':', 'true', 'false', 'test', 'pwd', 'break', 'continue', 'return', 'exit', 'shift')) {
+        if ($Invocation.head -eq 'set' -and $argv -contains '--') {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'set -- overwrites positional parameters')) | Out-Null
+        }
+        else {
+            $results.Add((New-BashAstAllow -Invocation $Invocation -Command $Invocation.canonical -Reason "$($Invocation.head) (read-only)" -Tier 'read_only' -MatchedPattern $Invocation.head)) | Out-Null
+        }
+        return $results.ToArray()
+    }
+    if ($Invocation.head -eq 'set') {
+        if ($argv -contains '--') {
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'set -- overwrites positional parameters')) | Out-Null
+        }
+        else {
+            $results.Add((New-BashAstAllow -Invocation $Invocation -Command $Invocation.canonical -Reason 'set (option flags only)' -Tier 'read_only' -MatchedPattern 'set')) | Out-Null
+        }
+        return $results.ToArray()
+    }
+    if ($Invocation.head -eq 'read') {
+        $results.Add((New-BashAstAllow -Invocation $Invocation -Command $Invocation.canonical -Reason 'read (read-only)' -Tier 'read_only' -MatchedPattern 'read')) | Out-Null
+        return $results.ToArray()
+    }
+    if ($argv.Count -eq 1 -and $Invocation.head -in $safeDynamic) {
+        $results.Add((New-BashAstAllow -Invocation $Invocation -Command $Invocation.canonical -Reason "$($Invocation.head) (read-only)" -Tier 'read_only' -MatchedPattern $Invocation.head)) | Out-Null
+        return $results.ToArray()
+    }
+
+    $commandText = $Invocation.canonical
+    $domain = Get-CommandDomain -Command $commandText
+    if ($domain -eq 'powershell') { $domain = 'linux' }
+    $pipeStdin = @($Invocation.stdin | Where-Object { $_.kind -eq 'pipe' })
+    $ctx = New-ResolveContext -HasStdinSource (@($Invocation.stdin).Count -gt 0) -StdinText $(if (@($Invocation.stdin).Count) { $Invocation.stdin[0].text } else { $null }) -StdinIsLiteral $(if (@($Invocation.stdin).Count) { [bool]$Invocation.stdin[0].static } else { $false }) -IsPipelineSink ($pipeStdin.Count -gt 0) -IsRemote $Remote -Depth $Depth
+    $resolved = Resolve-Command -Command $commandText -Domain $domain -Config $config -IsRemote $Remote -Ctx $ctx
+    $tier = $resolved.Tier
+    if ($resolved.Decision -eq 'allow' -and $tier -in @('', 'read_only') -and @($Invocation.redirects | Where-Object { $_.kind -in @('write', 'append', 'readwrite') }).Count -gt 0) { $tier = 'editable_path' }
+    $results.Add((New-BashAstResult -Invocation $Invocation -Command $commandText -Decision $resolved.Decision -Reason $resolved.Reason -Tier $tier -MatchedPattern $resolved.MatchedPattern -Risk $resolved.Risk)) | Out-Null
+    return $results.ToArray()
+}
+
+function BashFrontEnd {
+    param(
+        [string]$Text,
+        [bool]$IsRemote = $false,
+        [AllowNull()][string]$Cwd = '',
+        [int]$Depth = 0,
+        $Config,
+        $Session,
+        [string]$RemoteHost = $null,
+        # Marks a nested call that runs in its own shell (bash -c, sudo -i, ssh
+        # remote text): cwd changes made inside are reverted when we return.
+        [switch]$Scoped,
+        # The working directory inside this scope is unknown (e.g. sudo -i runs
+        # in another user's home), so relative paths cannot be resolved.
+        [switch]$CwdUnknown
+    )
+    if ($Depth -gt [int]$Session.Settings.max_depth) { return ,(New-BashAstAsk -Command $Text -Reason "bash wrapper depth exceeded (max_depth=$($Session.Settings.max_depth))") }
+    $answer = Get-BashAst -Session $Session -Text $Text
+    if (-not $answer.ok) {
+        $kind = if (@($answer.errors).Count) { $answer.errors[0].kind } else { 'error' }
+        $line = if (@($answer.errors).Count) { $answer.errors[0].line } else { 1 }
+        $gap = if (@($answer.errors).Count -and $answer.errors[0].gap) { " ($($answer.errors[0].gap))" } else { '' }
+        $kindText = if ($kind -eq 'grammar_gap') { 'grammar gap' } else { $kind }
+        return ,(New-BashAstAsk -Command $Text -Reason "bash parse error ($kindText at line $line$gap)")
+    }
+    if ($Depth -eq 0) {
+        $Session.Functions = @{}
+        $Session.FunctionBodies = @{}
+        $Session.Variables = @{}
+    }
+    $savedLocalCwd = $Session.LocalCwd
+    $savedRemoteCwd = $Session.RemoteCwd
+    try {
+        $scopeCwd = if ($CwdUnknown) { $null }
+                    elseif ($Cwd) { $Cwd }
+                    elseif ($IsRemote) { '~' }
+                    else { $Config._cwd }
+        if ($IsRemote) { $Session.RemoteCwd = $scopeCwd } else { $Session.LocalCwd = $scopeCwd }
+        foreach ($name in @($answer.functions)) { $Session.Functions[$name] = $true }
+        $loopWrites = @($answer.loop_writes)
+        $loopWriteIdx = 0
+        $results = [System.Collections.Generic.List[object]]::new()
+        foreach ($invocation in @($answer.invocations)) {
+            $invocation | Add-Member -MemberType NoteProperty -Name 'DisplayText' -Value $(if ($IsRemote -and $RemoteHost) { "<ssh:$RemoteHost>" } else { '' }) -Force
+            $invocation | Add-Member -MemberType NoteProperty -Name 'RemoteHost' -Value $RemoteHost -Force
+            # Record for-loop variable writes before the first invocation inside their body.
+            while ($loopWriteIdx -lt $loopWrites.Count -and @($loopWrites[$loopWriteIdx].span).Count -eq 2 -and [int]$loopWrites[$loopWriteIdx].span[0] -le [int]$invocation.span[0]) {
+                $lw = $loopWrites[$loopWriteIdx]
+                $value = (@($lw.values) -join ' ')
+                Record-BashAstVariable -Session $Session -Name "$($lw.name)" -Value $value -Static ([bool]$lw.static) -Via 'for_loop' -Numeric ([bool]$lw.numeric)
+                $loopWriteIdx++
+            }
+            # A command inside a subshell/substitution scope cannot leak a cwd
+            # change to the enclosing shell, so snapshot cwd around scoped work.
+            $invScoped = @($invocation.scope).Count -eq 2
+            if ($invScoped) {
+                $prevLocalCwd = $Session.LocalCwd
+                $prevRemoteCwd = $Session.RemoteCwd
+            }
+            $expanded = Expand-BashInvocation -Invocation $invocation -Session $Session -Remote $IsRemote -RemoteHost $RemoteHost -Depth $Depth
+            if ($invScoped) {
+                $Session.LocalCwd = $prevLocalCwd
+                $Session.RemoteCwd = $prevRemoteCwd
+            }
+            foreach ($item in $expanded) { $results.Add($item) | Out-Null }
+        }
+        return $results.ToArray()
+    }
+    finally {
+        # A nested shell (bash -c, sudo -i, ssh remote text) cannot change the
+        # cwd of the shell that invoked it.
+        if ($Scoped) {
+            $Session.LocalCwd = $savedLocalCwd
+            $Session.RemoteCwd = $savedRemoteCwd
+        }
+    }
+}
+
+function Invoke-BashAstClassification {
+    param([string]$Command, $Config, [string]$OuterShell = 'bash')
+    $session = New-BashAstSession -Config $Config
+    try {
+        $entries = @(BashFrontEnd -Text $Command -IsRemote ($OuterShell -eq 'bash') -Cwd "$($Config._cwd)" -Depth 0 -Config $Config -Session $session)
+        $blocking = @($entries | Where-Object { $_.Decision -eq 'ask' })
+        $decision = if ($blocking.Count) { 'ask' } else { 'allow' }
+        $reason = if ($blocking.Count) { ($blocking.Reason -join '; ') } else { 'read-only' }
+        return [PSCustomObject]@{ Decision = $decision; Reason = $reason; ExitCode = 0; Command = $Command; SubResults = $entries; IsSkipped = $false; IsUnknown = $false }
+    }
+    finally { Stop-BashAstSession -Session $session }
+}

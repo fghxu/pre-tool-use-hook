@@ -5,3 +5,7 @@ config.local.json
 
 scratch/
 img/
+temp/
+.grill/
+.venv/
+__pycache__/

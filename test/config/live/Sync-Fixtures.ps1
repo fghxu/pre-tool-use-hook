@@ -67,6 +67,23 @@ $out = foreach ($line in $lines) {
 }
 $out | Set-Content $dstStrict -Encoding UTF8
 
+# --- 3) keep the bash AST classifier pinned to legacy in live fixtures --------
+# The root config may switch to ast in S7; these fixtures intentionally remain
+# on the legacy classifier so their established expectations stay stable.
+foreach ($fixture in @($dstNormal, $dstStrict)) {
+    $fixtureObj = Get-Content $fixture -Raw | ConvertFrom-Json
+    $fixtureObj | Add-Member -MemberType NoteProperty -Name '_comment_bash_ast' -Value 'Pinned to legacy (bash AST design); spec S7 switches it' -Force
+    $fixtureObj | Add-Member -MemberType NoteProperty -Name 'bash_ast' -Value ([PSCustomObject]@{
+        classifier = 'legacy'
+        log_both = $false
+    }) -Force
+    $fixtureObj | ConvertTo-Json -Depth 100 | Set-Content $fixture -Encoding UTF8
+    $check = Get-Content $fixture -Raw | ConvertFrom-Json
+    if ("$($check.bash_ast.classifier)" -cne 'legacy' -or "$($check.bash_ast.log_both)" -ine 'false') {
+        throw "Sync-Fixtures: REFUSED - could not pin bash_ast to legacy in $fixture"
+    }
+}
+
 # --- verify both load ----------------------------------------------------------
 . (Join-Path $repoRoot 'src\ConfigLoader.ps1')
 $null = Load-Config -Path $dstNormal

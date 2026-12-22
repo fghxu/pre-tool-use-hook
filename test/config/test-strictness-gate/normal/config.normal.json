@@ -837,5 +837,10 @@
         { "name": "aws lambda delete-function",    "patterns": ["aws lambda delete-function*"],     "risk": "high",   "description": "Delete Lambda function" }
       ]
     }
+  },
+  "_comment_bash_ast": "Pinned to legacy (bash AST design); spec S7 switches it",
+  "bash_ast": {
+    "classifier": "legacy",
+    "log_both": false
   }
 }

@@ -2711,10 +2711,10 @@ function Test-EditableOrCwd {
 function ConvertTo-CanonicalWritePath {
     <#
     Canonicalize a write-target path: strip \\?\ extended-length prefix, anchor
-    relative paths to CWD, collapse .. via GetFullPath (Windows-drive and
-    relative paths only), unify separators. POSIX-absolute paths (starting
-    with /) are separator-unified but NOT passed through GetFullPath (on a
-    Windows host GetFullPath('/tmp/x') would wrongly become C:\tmp\x).
+    relative paths to CWD, collapse .. (via GetFullPath for Windows-drive and
+    relative paths; lexically for POSIX-absolute paths), unify separators.
+    POSIX-absolute paths (starting with /) are NOT passed through GetFullPath
+    (on a Windows host GetFullPath('/tmp/x') would wrongly become C:\tmp\x).
     ~ home paths: separators unified only (home is never the project CWD).
     #>
     param(
@@ -2733,8 +2733,24 @@ function ConvertTo-CanonicalWritePath {
     if (-not $isHome -and -not $isPosix -and $resolved -notmatch '^[A-Za-z]:[\\/]' -and $resolved -notmatch '^[\\/]') {
         $resolved = "$($Config._cwd)$resolved"
     }
-    if ($isHome -or $isPosix) {
-        $resolved = ($resolved -replace '[/\\]', $(if ($isPosix) { '/' } else { $sep }))
+    if ($isPosix) {
+        # Section 9.3 item 1 (D-7 item 4): collapse "." and ".." lexically for
+        # POSIX-absolute paths WITHOUT GetFullPath (which would prepend a
+        # Windows drive). This is what makes "/tmp/../etc/passwd" resolve to
+        # "/etc/passwd" so the system-path check can catch it.
+        $segs = New-Object System.Collections.Generic.List[string]
+        foreach ($seg in ($resolved -replace '[/\\]', '/' -split '/')) {
+            if (-not $seg -or $seg -eq '.') { continue }
+            if ($seg -eq '..') {
+                if ($segs.Count -gt 0 -and $segs[$segs.Count - 1] -ne '..') { $segs.RemoveAt($segs.Count - 1) }
+                else { $segs.Add('..') }
+            }
+            else { $segs.Add($seg) }
+        }
+        $resolved = '/' + ($segs -join '/')
+    }
+    elseif ($isHome) {
+        $resolved = ($resolved -replace '[/\\]', $sep)
     }
     else {
         try {
@@ -2770,19 +2786,33 @@ function Resolve-PathPolicy {
         return [PSCustomObject]@{ Decision = 'ask'; Risk = 'medium'; Reason = "$Verb (no target) (modifying)"; Target = 'unknown' }
     }
 
+    # -- discard targets (read-only) — Section 9.3 item 3 (D-8 items 2/3):
+    #    /dev/null, /dev/stdout, /dev/stderr, /dev/fd/N are known here too, not
+    #    only in Test-RedirectionTarget. NUL counts only on a Windows host.
+    #    "-" is NEVER a discard target here (it is a file name; only a
+    #    write_path option with dash_is_stdout treats it as stdout). --
+    if ($raw -match '^/dev/(null|stdout|stderr)$' -or $raw -match '^/dev/fd/\d+$') {
+        return [PSCustomObject]@{ Decision = 'allow'; Risk = 'none'; Reason = "redirect to discard ($raw) (read-only)"; Target = $raw }
+    }
+    $hostOs = if ($script:HostOsOverride) { $script:HostOsOverride } elseif ($IsWindows) { 'windows' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'macos' } else { 'windows' }
+    if ($raw -match '^NUL$' -and $hostOs -eq 'windows') {
+        return [PSCustomObject]@{ Decision = 'allow'; Risk = 'none'; Reason = "redirect to discard ($raw) (read-only)"; Target = $raw }
+    }
+    # -- system paths (high risk) — checked on CANONICAL (catches \\?\ and ..).
+    #    Section 9.3 item 1 (D-7 item 4): BEFORE the temp check, so
+    #    "/tmp/../etc/passwd" cannot sneak through as a temp path. --
+    if ($Config -and $resolved -match $Config._systemPathRegex) {
+        # Redirect byte-identity: keep the legacy verb-independent reason for redirects
+        $isRedirect = $Verb -in @('append redirect to','output redirect to')
+        $reason = if ($isRedirect) { "redirect to system path ($resolved) (high risk)" } else { "$Verb $resolved (system path) (high risk)" }
+        return [PSCustomObject]@{ Decision = 'ask'; Risk = 'high'; Reason = $reason; Target = $resolved }
+    }
     # -- temp paths (low risk) — checked on RAW to preserve /tmp, %TEMP%, $env:TEMP forms --
     if ($raw -match '^/tmp/|^/var/tmp/|^%TEMP%|^%TMP%|^\$env:TEMP|^\$env:TMP') {
         # Redirect byte-identity: keep the legacy verb-independent reason for redirects
         $isRedirect = $Verb -in @('append redirect to','output redirect to')
         $reason = if ($isRedirect) { "redirect to temp path ($raw) (low risk)" } else { "$Verb $resolved (temp path) (low risk)" }
         return [PSCustomObject]@{ Decision = 'allow'; Risk = 'low'; Reason = $reason; Target = $resolved }
-    }
-    # -- system paths (high risk) — checked on CANONICAL (catches \\?\ and ..) --
-    if ($Config -and $resolved -match $Config._systemPathRegex) {
-        # Redirect byte-identity: keep the legacy verb-independent reason for redirects
-        $isRedirect = $Verb -in @('append redirect to','output redirect to')
-        $reason = if ($isRedirect) { "redirect to system path ($resolved) (high risk)" } else { "$Verb $resolved (system path) (high risk)" }
-        return [PSCustomObject]@{ Decision = 'ask'; Risk = 'high'; Reason = $reason; Target = $resolved }
     }
     # -- CWD / editable_paths --
     $writableReason = Test-EditableOrCwd -TargetPath $resolved -Config $Config

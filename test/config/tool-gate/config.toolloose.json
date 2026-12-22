@@ -45,5 +45,10 @@
         { "name": "rm", "patterns": ["rm *"], "risk": "high", "description": "Remove files" }
       ]
     }
+  },
+  "_comment_bash_ast": "Pinned to legacy (bash AST design); spec S7 switches it",
+  "bash_ast": {
+    "classifier": "legacy",
+    "log_both": false
   }
 }

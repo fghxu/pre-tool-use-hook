@@ -349,8 +349,8 @@ function Invoke-S0Checks {
                 $has = (Get-Member -InputObject $j -Name 'bash_ast' -MemberType NoteProperty -ErrorAction SilentlyContinue) -ne $null
                 $cl = if ($has) { "$($j.bash_ast.classifier)" } else { '' }
                 $lb = if ($has) { "$($j.bash_ast.log_both)" } else { '' }
-                $okBlock = $has -and (@('legacy', 'ast') -contains $cl) -and (@('true', 'false') -contains $lb)
-                if ($requireLegacy) { $okBlock = $okBlock -and ($cl -ceq 'legacy') -and ($lb -ceq 'false') }
+                $okBlock = $has -and (@('legacy', 'ast') -contains $cl) -and (@('true', 'false') -contains $lb.ToLowerInvariant())
+                if ($requireLegacy) { $okBlock = $okBlock -and ($cl -ceq 'legacy') -and ($lb -ieq 'false') }
                 if (-not $okBlock) {
                     $bad += ($f.FullName.Substring($testRoot.Length).TrimStart('\') + " [$cl/$lb]")
                 }

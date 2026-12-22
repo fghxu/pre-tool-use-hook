@@ -1,6 +1,103 @@
 # HookAdapter.ps1 - IDE detection, I/O formatting, output shaping
 # Dot-sourced by Hook.ps1
 
+function Get-IdeDetection {
+    param([PSCustomObject]$InputObject)
+
+    # Detect-IDE's early returns are decisive. Its final majority-vote fallback
+    # is not, and must select the host-OS default for outer-shell resolution.
+    $probe = $InputObject
+    if ($null -eq $probe) {
+        return [PSCustomObject]@{ IDE = 'ClaudeCode'; Decisive = $true }
+    }
+    $decisive = $true
+    if ($probe.PSObject.Properties.Name -contains 'toolName' -and $null -ne $probe.toolName) {
+        return [PSCustomObject]@{ IDE = 'Copilot'; Decisive = $true }
+    }
+    if ($probe.PSObject.Properties.Name -contains 'dsh' -and $null -ne $probe.dsh -and $probe.dsh.harness -ceq 'DeepSeek Harness') {
+        return [PSCustomObject]@{ IDE = 'DSH'; Decisive = $true }
+    }
+    if ($probe.PSObject.Properties.Name -contains 'tool_use_id' -and "$($probe.tool_use_id)" -match '__vscode-') {
+        return [PSCustomObject]@{ IDE = 'Local'; Decisive = $true }
+    }
+    if (($probe.PSObject.Properties.Name -contains 'turn_id' -and $probe.turn_id) -or
+        ($probe.PSObject.Properties.Name -contains 'model' -and $probe.model)) {
+        return [PSCustomObject]@{ IDE = 'Codex'; Decisive = $true }
+    }
+    if ($probe.transcript_path) {
+        if ("$($probe.transcript_path)" -match 'GitHub\.copilot-chat') {
+            return [PSCustomObject]@{ IDE = 'Copilot'; Decisive = $true }
+        }
+        if ("$($probe.transcript_path)" -match '\.claude') {
+            return [PSCustomObject]@{ IDE = 'ClaudeCode'; Decisive = $true }
+        }
+    }
+    $hasTimestamp = $probe.PSObject.Properties.Name -contains 'timestamp'
+    $timestamp = if ($hasTimestamp) { $probe.timestamp } else { $null }
+    $isoTimestamp = ($timestamp -is [datetime]) -or ($timestamp -is [string] -and "$timestamp" -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}')
+    if ($isoTimestamp -and -not $probe.PSObject.Properties.Name.Contains('permission_mode') -and -not $probe.PSObject.Properties.Name.Contains('dsh')) {
+        return [PSCustomObject]@{ IDE = 'Copilot'; Decisive = $true }
+    }
+
+    $claudeVotes = 0
+    $copilotVotes = 0
+    if ($probe.hook_event_name -ceq 'PreToolUse') { $claudeVotes++ }
+    elseif ($probe.hook_event_name -ceq 'preToolUse') { $copilotVotes++ }
+    if ($probe.PSObject.Properties.Name -contains 'tool_use_id' -and $probe.tool_use_id) { $claudeVotes++ }
+    else { $copilotVotes++ }
+    if ($timestamp -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z?$') { $claudeVotes++ }
+    elseif ("$timestamp" -match '^\d{10,13}$') { $copilotVotes++ }
+    $decisive = $false
+    $ide = if ($claudeVotes -ge $copilotVotes) { 'ClaudeCode' } else { 'Copilot' }
+    return [PSCustomObject]@{ IDE = $ide; Decisive = $decisive }
+}
+
+function Resolve-OuterShell {
+    param(
+        [string]$HostOs,
+        [string]$IDE,
+        [bool]$Decisive = $true,
+        [string]$ToolName,
+        $Config
+    )
+    if ($script:OuterShellOverride) {
+        return [PSCustomObject]@{ Shell = $script:OuterShellOverride; Source = 'override'; RuleIndex = -1 }
+    }
+    if ($HostOs -notin @('windows', 'linux', 'macos')) { throw "invalid host OS: $HostOs" }
+    $rules = Get-DefaultShellRules
+    $defaults = @{ windows = 'powershell'; linux = 'bash'; macos = 'bash' }
+    if ($Config -and $Config.PSObject.Properties['shell_resolution']) {
+        $resolution = $Config.shell_resolution
+        if ($resolution.PSObject.Properties['rules'] -and $null -ne $resolution.rules) { $rules = @($resolution.rules) }
+        if ($resolution.PSObject.Properties['default']) {
+            foreach ($os in @('windows', 'linux', 'macos')) {
+                if ($resolution.default.PSObject.Properties[$os]) { $defaults[$os] = "$($resolution.default.$os)" }
+            }
+        }
+    }
+    if (-not $Decisive) {
+        return [PSCustomObject]@{ Shell = $defaults[$HostOs]; Source = 'os-default(ide-uncertain)'; RuleIndex = -1 }
+    }
+    $knownIde = @('Copilot', 'Local', 'ClaudeCode', 'Codex', 'DSH')
+    $candidates = @()
+    if ($knownIde -contains $IDE) {
+        $candidates = @(
+            @{ os = $HostOs; ide = $IDE; tool = $ToolName },
+            @{ os = $HostOs; ide = $IDE; tool = '*' },
+            @{ os = $HostOs; ide = '*'; tool = '*' }
+        )
+    }
+    foreach ($candidate in $candidates) {
+        for ($i = 0; $i -lt $rules.Count; $i++) {
+            $rule = $rules[$i]
+            if ("$($rule.os)" -eq $candidate.os -and "$($rule.ide)" -eq $candidate.ide -and "$($rule.tool)" -eq $candidate.tool) {
+                return [PSCustomObject]@{ Shell = "$($rule.shell)"; Source = 'table'; RuleIndex = $i }
+            }
+        }
+    }
+    return [PSCustomObject]@{ Shell = $defaults[$HostOs]; Source = 'os-default'; RuleIndex = -1 }
+}
+
 function Detect-IDE {
     param([PSCustomObject]$InputObject)
 

@@ -58,7 +58,8 @@ function Write-RecordEntry {
         [PSCustomObject]$ClassifyResult,
         [string]$LogDir,
         [string]$IDE,
-        [PSCustomObject]$LlmLog = $null
+        [PSCustomObject]$LlmLog = $null,
+        [PSCustomObject]$BashAstLog = $null
     )
 
     # received_at is an instant in time (UTC, denoted by Z suffix).
@@ -93,6 +94,14 @@ function Write-RecordEntry {
             received_at = $receivedAt
             raw         = $deepCopy
         }
+    }
+
+    if ($ClassifyResult -and $ClassifyResult.PSObject.Properties['OuterShell']) {
+        $record | Add-Member -MemberType NoteProperty -Name 'outer_shell' -Value "$($ClassifyResult.OuterShell)" -Force
+        $record | Add-Member -MemberType NoteProperty -Name 'shell_source' -Value "$($ClassifyResult.ShellSource)" -Force
+    }
+    if ($BashAstLog) {
+        $record | Add-Member -MemberType NoteProperty -Name 'bash_ast' -Value $BashAstLog -Force
     }
 
     # Optional second-opinion LLM record (spec section 8)
@@ -401,7 +410,8 @@ function Write-LogEntry {
         [TimeSpan]$Elapsed,
         [string]$LogDir,
         [string]$IDE,
-        [PSCustomObject]$LlmLog = $null
+        [PSCustomObject]$LlmLog = $null,
+        [PSCustomObject]$BashAstLog = $null
     )
 
     # Defensive: ensure log directory exists before writing
@@ -501,6 +511,16 @@ function Write-LogEntry {
             $commandText = $commandText.Substring(0, 10240) + "..."
         }
         $body = "${reasonLine}  Command: ___ [${commandText}] ___`n"
+    }
+
+    if ($ClassifyResult.PSObject.Properties['OuterShell']) {
+        $body += "  Outer shell: $($ClassifyResult.OuterShell) (source: $($ClassifyResult.ShellSource))`n"
+    }
+    if ($BashAstLog) {
+        $body += ("  bash_ast: {0}`n" -f ($BashAstLog | ConvertTo-Json -Compress -Depth 5))
+        if ($BashAstLog.PSObject.Properties['agree'] -and -not [bool]$BashAstLog.agree) {
+            $body += "BASH-AST-DIFF: ast=$($BashAstLog.ast_decision) legacy=$($BashAstLog.legacy_decision)`n"
+        }
     }
 
     # Optional second-opinion LLM reconciliation block (phase II)

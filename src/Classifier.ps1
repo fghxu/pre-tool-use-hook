@@ -22,6 +22,7 @@
 . "$PSScriptRoot\Resolver.ps1"
 . "$PSScriptRoot\HookAdapter.ps1"
 . "$PSScriptRoot\Logger.ps1"
+if (Test-Path "$PSScriptRoot\BashAst.ps1") { . "$PSScriptRoot\BashAst.ps1" }
 
 # =============================================================================
 # Test-ToolNameFilter
@@ -349,8 +350,20 @@ function Invoke-Classify {
     param(
         [PSCustomObject]$RawInput,
         [string]$IDE,
-        [PSCustomObject]$Config
+        [PSCustomObject]$Config,
+        [string]$OuterShell = '',
+        [string]$ShellSource = ''
     )
+
+    $hostOs = if ($script:HostOsOverride) { $script:HostOsOverride } elseif ($IsWindows) { 'windows' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'macos' } else { 'windows' }
+    if (-not $OuterShell) {
+        $shellInfo = Resolve-OuterShell -HostOs $hostOs -IDE $IDE -Decisive $true -ToolName $RawInput.tool_name -Config $Config
+        $OuterShell = $shellInfo.Shell
+        $ShellSource = $shellInfo.Source
+    }
+    elseif (-not $ShellSource) {
+        $ShellSource = 'override'
+    }
 
     # =========================================================================
     # Edge case: null RawInput
@@ -584,7 +597,80 @@ function Invoke-Classify {
     # and returns a FAILURE into a discarded list; the reset only runs ONCE here.
     Reset-ScriptDrilldownState
 
-    return (Invoke-ClassifyEngine -command $command -Config $Config -IDE $IDE -toolName $toolName)
+    $bashSettings = $Config._compiled.bashAst
+    $classifier = if ($bashSettings) { "$($bashSettings.classifier)" } else { 'legacy' }
+    $logBoth = if ($bashSettings) { [bool]$bashSettings.log_both } else { $false }
+    $astResult = $null
+    $legacyResult = $null
+    $astError = $null
+    $astPassRan = $false
+    if ($OuterShell -eq 'bash' -and $classifier -in @('ast', 'legacy') -and (Get-Command BashFrontEnd -ErrorAction SilentlyContinue)) {
+        $astPassRan = $true
+        $session = New-BashAstSession -Config $Config
+        try {
+            $entries = @(BashFrontEnd -Text $command -IsRemote $false -Cwd "$($Config._cwd)" -Depth 0 -Config $Config -Session $session)
+            $blocking = @($entries | Where-Object { $_.Decision -eq 'ask' })
+            $astResult = [PSCustomObject]@{
+                Decision = if ($blocking.Count) { 'ask' } else { 'allow' }
+                Reason = if ($blocking.Count) { ($blocking.Reason -join '; ') } else { 'read-only' }
+                ExitCode = 0
+                IDE = $IDE
+                ToolName = $toolName
+                Command = $command
+                SubResults = $entries
+                IsSkipped = $false
+                IsUnknown = $false
+            }
+        }
+        catch {
+            $astError = $_.Exception.Message
+            if ($bashSettings.on_unavailable -eq 'ask') {
+                $astResult = [PSCustomObject]@{
+                    Decision = 'ask'
+                    Reason = "bash parser unavailable: $astError"
+                    ExitCode = 0
+                    IDE = $IDE
+                    ToolName = $toolName
+                    Command = $command
+                    SubResults = @()
+                    IsSkipped = $false
+                    IsUnknown = $false
+                }
+            }
+        }
+        finally { Stop-BashAstSession -Session $session }
+    }
+    if ($OuterShell -eq 'bash' -and ($classifier -eq 'legacy' -or $logBoth -or $null -eq $astResult)) {
+        # The AST pass may have mutated per-call drilldown state; the legacy
+        # engine must start from the same clean baseline (S3.3 item 3).
+        if ($astPassRan) { Reset-ScriptDrilldownState }
+        $legacyResult = Invoke-ClassifyEngine -command $command -Config $Config -IDE $IDE -toolName $toolName -OuterShell $OuterShell
+    }
+    if ($OuterShell -ne 'bash') {
+        $engineResult = Invoke-ClassifyEngine -command $command -Config $Config -IDE $IDE -toolName $toolName -OuterShell $OuterShell
+    }
+    elseif ($classifier -eq 'legacy') {
+        $engineResult = $legacyResult
+    }
+    elseif ($astResult) {
+        $engineResult = $astResult
+    }
+    else {
+        # AST pass ran but failed and on_unavailable=legacy: use the legacy verdict.
+        $engineResult = $legacyResult
+    }
+    if ($null -eq $engineResult) {
+        $engineResult = [PSCustomObject]@{ Decision = 'ask'; Reason = "bash parser unavailable: $astError"; ExitCode = 0; IDE = $IDE; ToolName = $toolName; Command = $command; SubResults = @(); IsSkipped = $false; IsUnknown = $false }
+    }
+    $engineResult | Add-Member -MemberType NoteProperty -Name 'OuterShell' -Value $OuterShell -Force
+    $engineResult | Add-Member -MemberType NoteProperty -Name 'ShellSource' -Value $ShellSource -Force
+    if ($OuterShell -eq 'bash' -and $logBoth) {
+        $astDecision = if ($astResult) { $astResult.Decision } else { 'unavailable' }
+        $legacyDecision = if ($legacyResult) { $legacyResult.Decision } else { 'not-run' }
+        $bashLog = [PSCustomObject]@{ ast_decision = $astDecision; legacy_decision = $legacyDecision; agree = ($astDecision -eq $legacyDecision); error = $astError }
+        $engineResult | Add-Member -MemberType NoteProperty -Name 'BashAstLog' -Value $bashLog -Force
+    }
+    return $engineResult
 }
 
 # =============================================================================
@@ -611,7 +697,8 @@ function Invoke-ClassifyEngine {
         [int]$Depth = 0,
         [bool]$AllowArbitration = $true,
         [string]$IDE = '',
-        [string]$toolName = ''
+        [string]$toolName = '',
+        [string]$OuterShell = ''
     )
 
     # Depth guard (spec 3.3): nested shell bodies beyond 3 levels fail closed.

@@ -109,5 +109,10 @@
         { "name": "ps-remove-item", "patterns": ["Remove-Item*"], "risk": "high" }
       ]
     }
+  },
+  "_comment_bash_ast": "Pinned to legacy (bash AST design); spec S7 switches it",
+  "bash_ast": {
+    "classifier": "legacy",
+    "log_both": false
   }
 }

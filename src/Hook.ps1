@@ -10,6 +10,7 @@
 . "$PSScriptRoot\ConfigLoader.ps1"
 . "$PSScriptRoot\Logger.ps1"
 . "$PSScriptRoot\Classifier.ps1"
+if (Test-Path "$PSScriptRoot\BashAst.ps1") { . "$PSScriptRoot\BashAst.ps1" }
 . "$PSScriptRoot\LlmReview.ps1"
 . "$PSScriptRoot\Notify-Ask.ps1"
 
@@ -49,7 +50,8 @@ catch {
 # decisive for Copilot and the normalizer removes that field.
 # (ClaudeCode, Copilot, Local, Codex, or DSH)
 # ----------------------------------------------------
-$ide = Detect-IDE -InputObject $parsedInput
+$ideDetection = Get-IdeDetection -InputObject $parsedInput
+$ide = $ideDetection.IDE
 
 # ----------------------------------------------------
 # Step 3.5: Boundary normalization (F1, quad-contract migration).
@@ -114,7 +116,9 @@ catch {
 # ----------------------------------------------------
 # Step 8: Classify the command through the full pipeline
 # ----------------------------------------------------
-$classifyResult = Invoke-Classify -RawInput $parsedInput -IDE $ide -Config $config
+$hostOs = if ($script:HostOsOverride) { $script:HostOsOverride } elseif ($IsWindows) { 'windows' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'macos' } else { 'windows' }
+$outerShellInfo = Resolve-OuterShell -HostOs $hostOs -IDE $ide -Decisive $ideDetection.Decisive -ToolName $parsedInput.tool_name -Config $config
+$classifyResult = Invoke-Classify -RawInput $parsedInput -IDE $ide -Config $config -OuterShell $outerShellInfo.Shell -ShellSource $outerShellInfo.Source
 
 # ----------------------------------------------------
 # Step 8a (F3, 2026-11-14): answer deadline for the detected harness.
@@ -215,8 +219,8 @@ Send-AskNotification -ClassifyResult $classifyResult -Config $config
 # ----------------------------------------------------
 try {
     $logDir = New-LogDirectory -Config $config
-    Write-RecordEntry -RawInput $parsedInput -ClassifyResult $classifyResult -LogDir $logDir -IDE $ide -LlmLog $llmLog
-    Write-LogEntry -RawInput $parsedInput -ClassifyResult $classifyResult -Elapsed $elapsed -LogDir $logDir -IDE $ide -LlmLog $llmLog
+    Write-RecordEntry -RawInput $parsedInput -ClassifyResult $classifyResult -LogDir $logDir -IDE $ide -LlmLog $llmLog -BashAstLog $classifyResult.BashAstLog
+    Write-LogEntry -RawInput $parsedInput -ClassifyResult $classifyResult -Elapsed $elapsed -LogDir $logDir -IDE $ide -LlmLog $llmLog -BashAstLog $classifyResult.BashAstLog
 }
 catch {
     [Console]::Error.WriteLine("Hook: Warning: Logging failed: $($_.Exception.Message)")

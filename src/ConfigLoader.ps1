@@ -118,6 +118,125 @@ function Test-LlmBlockSchema {
     }
 }
 
+function Get-DefaultShellRules {
+    return @(
+        @{ os = 'windows'; ide = 'Copilot'; tool = '*'; shell = 'powershell' },
+        @{ os = 'windows'; ide = 'Local'; tool = '*'; shell = 'powershell' },
+        @{ os = 'windows'; ide = 'ClaudeCode'; tool = 'PowerShell'; shell = 'powershell' },
+        @{ os = 'windows'; ide = 'ClaudeCode'; tool = 'Bash'; shell = 'bash' },
+        @{ os = 'windows'; ide = 'DSH'; tool = 'pwsh'; shell = 'powershell' },
+        @{ os = 'windows'; ide = 'DSH'; tool = 'bash'; shell = 'bash' },
+        @{ os = 'windows'; ide = 'Codex'; tool = '*'; shell = 'powershell' },
+        @{ os = 'linux'; ide = '*'; tool = '*'; shell = 'bash' },
+        @{ os = 'macos'; ide = '*'; tool = '*'; shell = 'bash' }
+    )
+}
+
+function Test-ShellResolutionBlock {
+    param($Block)
+    if ($Block -isnot [PSCustomObject] -and $Block -isnot [hashtable]) {
+        throw 'Configuration validation failed: shell_resolution must be an object'
+    }
+    foreach ($name in $Block.PSObject.Properties.Name) {
+        if ($name -notin @('powershell_native_args', 'rules', 'default')) {
+            throw "Configuration validation failed: shell_resolution has unknown key '$name'"
+        }
+    }
+    if ($Block.PSObject.Properties['powershell_native_args'] -and $Block.powershell_native_args -notin @('standard', 'legacy', 'both')) {
+        throw "Configuration validation failed: shell_resolution.powershell_native_args must be 'standard', 'legacy', or 'both'"
+    }
+    if ($Block.PSObject.Properties['rules']) {
+        if ($Block.rules -isnot [array]) { throw 'Configuration validation failed: shell_resolution.rules must be an array' }
+        foreach ($rule in $Block.rules) {
+            foreach ($name in @('os', 'ide', 'tool', 'shell')) {
+                if (-not $rule.PSObject.Properties[$name]) { throw "Configuration validation failed: shell_resolution rule is missing '$name'" }
+            }
+            if ("$($rule.os)" -notin @('windows', 'linux', 'macos', '*')) { throw "Configuration validation failed: invalid shell_resolution rule os '$($rule.os)'" }
+            if ("$($rule.shell)" -notin @('powershell', 'bash')) { throw "Configuration validation failed: invalid shell_resolution rule shell '$($rule.shell)'" }
+        }
+    }
+    if ($Block.PSObject.Properties['default']) {
+        $default = $Block.default
+        if ($default -isnot [PSCustomObject] -and $default -isnot [hashtable]) { throw 'Configuration validation failed: shell_resolution.default must be an object' }
+        foreach ($name in $default.PSObject.Properties.Name) {
+            if ($name -notin @('windows', 'linux', 'macos')) { throw "Configuration validation failed: invalid shell_resolution default OS '$name'" }
+            if ("$($default.$name)" -notin @('powershell', 'bash')) { throw "Configuration validation failed: invalid shell_resolution default shell '$($default.$name)'" }
+        }
+    }
+}
+
+function Get-BashAstDefaults {
+    return [PSCustomObject]@{
+        classifier = 'ast'
+        log_both = $true
+        executable = ''
+        tree_sitter_bash_path = ''
+        expected_versions = [PSCustomObject]@{ tree_sitter = '0.25.2'; tree_sitter_bash = '0.25.1' }
+        startup_timeout_ms = 2000
+        request_timeout_ms = 500
+        max_wall_ms = 2200
+        max_text_bytes = 65536
+        max_requests_per_call = 64
+        max_depth = 4
+        arithmetic_values = 'strict'
+        on_unavailable = 'ask'
+        dynamic_args_safe = @('cat','head','tail','wc','ls','stat','file','du','df','echo','grep','egrep','fgrep','zgrep','basename','dirname','readlink','realpath','test','[')
+    }
+}
+
+function Test-BashAstBlock {
+    param($Block)
+    if ($Block -isnot [PSCustomObject] -and $Block -isnot [hashtable]) {
+        throw 'Configuration validation failed: bash_ast must be an object'
+    }
+    $allowed = @('classifier','log_both','executable','tree_sitter_bash_path','expected_versions','startup_timeout_ms','request_timeout_ms','max_wall_ms','max_text_bytes','max_requests_per_call','max_depth','arithmetic_values','on_unavailable','dynamic_args_safe')
+    foreach ($name in $Block.PSObject.Properties.Name) {
+        if ($name -notin $allowed) { throw "Configuration validation failed: bash_ast has unknown key '$name'" }
+    }
+    if ($Block.PSObject.Properties['classifier'] -and $Block.classifier -notin @('ast','legacy')) {
+        throw "Configuration validation failed: bash_ast.classifier must be 'ast' or 'legacy'"
+    }
+    if ($Block.PSObject.Properties['log_both'] -and $Block.log_both -isnot [bool]) {
+        throw 'Configuration validation failed: bash_ast.log_both must be a boolean'
+    }
+    foreach ($name in @('executable','tree_sitter_bash_path')) {
+        if ($Block.PSObject.Properties[$name]) {
+            $value = "$($Block.$name)"
+            if ($value -and (-not [System.IO.Path]::IsPathRooted($value) -or $value.StartsWith('\\'))) {
+                throw "Configuration validation failed: bash_ast.$name must be a rooted, non-UNC path"
+            }
+        }
+    }
+    if ($Block.PSObject.Properties['expected_versions']) {
+        $versions = $Block.expected_versions
+        if ($versions -isnot [PSCustomObject] -and $versions -isnot [hashtable]) { throw 'Configuration validation failed: bash_ast.expected_versions must be an object' }
+        foreach ($name in @('tree_sitter','tree_sitter_bash')) {
+            if ($versions.PSObject.Properties[$name] -and "$($versions.$name)" -notmatch '^\d+\.\d+\.\d+$') { throw "Configuration validation failed: bash_ast.expected_versions.$name must be a version string" }
+        }
+    }
+    foreach ($name in @('startup_timeout_ms','request_timeout_ms','max_wall_ms','max_text_bytes','max_requests_per_call','max_depth')) {
+        if ($Block.PSObject.Properties[$name]) {
+            $value = $Block.$name
+            $minimum = if ($name -eq 'max_wall_ms') { 500 } else { 1 }
+            if (($value -is [bool]) -or ($value -isnot [int] -and $value -isnot [long]) -or [int]$value -lt $minimum) {
+                throw "Configuration validation failed: bash_ast.$name must be an integer >= $minimum"
+            }
+        }
+    }
+    if ($Block.PSObject.Properties['arithmetic_values'] -and $Block.arithmetic_values -notin @('strict','lenient')) {
+        throw "Configuration validation failed: bash_ast.arithmetic_values must be 'strict' or 'lenient'"
+    }
+    if ($Block.PSObject.Properties['on_unavailable'] -and $Block.on_unavailable -notin @('ask','legacy')) {
+        throw "Configuration validation failed: bash_ast.on_unavailable must be 'ask' or 'legacy'"
+    }
+    if ($Block.PSObject.Properties['dynamic_args_safe']) {
+        if ($Block.dynamic_args_safe -isnot [array]) { throw 'Configuration validation failed: bash_ast.dynamic_args_safe must be an array' }
+        foreach ($entry in $Block.dynamic_args_safe) {
+            if ($entry -isnot [string] -or $entry -notmatch '^[A-Za-z_][A-Za-z0-9_]*$|^\[$') { throw "Configuration validation failed: invalid bash_ast.dynamic_args_safe entry '$entry'" }
+        }
+    }
+}
+
 function Test-ConfigSchema {
     <#
     .SYNOPSIS
@@ -132,6 +251,13 @@ function Test-ConfigSchema {
         [Parameter(Mandatory = $true)]
         [PSCustomObject]$Config
     )
+
+    if (Get-Member -InputObject $Config -Name 'bash_ast' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        Test-BashAstBlock -Block $Config.bash_ast
+    }
+    if (Get-Member -InputObject $Config -Name 'shell_resolution' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        Test-ShellResolutionBlock -Block $Config.shell_resolution
+    }
 
     # Validate "version" exists and is a string
     if (-not (Get-Member -InputObject $Config -Name 'version' -MemberType NoteProperty)) {
@@ -646,7 +772,8 @@ function Test-ConfigSchema {
         '^GIT_ALTERNATE_OBJECT_DIRECTORIES$','^HOME$','^USERPROFILE$','^APPDATA$',
         '^LOCALAPPDATA$','^XDG_CONFIG_HOME$','^KUBECONFIG$','^AWS_CONFIG_FILE$',
         '^AWS_SHARED_CREDENTIALS_FILE$','^DOCKER_CONFIG$','^TF_CLI_CONFIG_FILE$',
-        '^NPM_CONFIG_.*$','^CURL_HOME$','^WGETRC$'
+        '^NPM_CONFIG_.*$','^CURL_HOME$','^WGETRC$',
+        '^PAGER$','^BASH_ENV$','^ENV$','^PROMPT_COMMAND$','^PS4$','^CDPATH$'
     )
     $userDeniedEnvPatterns = @()
     if ($hasSafeExprs -and $Config.safe_expressions -and
@@ -1034,6 +1161,44 @@ function Load-Config {
     # Create _compiled container on the config object
     $compiledContainer = [PSCustomObject]@{}
     $config | Add-Member -MemberType NoteProperty -Name '_compiled' -Value $compiledContainer -Force
+
+    # Compile bash_ast. An absent block preserves the legacy classifier; a
+    # present block fills every omitted key from the design defaults.
+    $bashAst = Get-BashAstDefaults
+    if (-not $config.PSObject.Properties['bash_ast']) {
+        $bashAst.classifier = 'legacy'
+        $bashAst.log_both = $false
+    }
+    else {
+        if ($config.bash_ast.PSObject.Properties['classifier']) { $bashAst.classifier = "$($config.bash_ast.classifier)" }
+        if ($config.bash_ast.PSObject.Properties['log_both']) { $bashAst.log_both = [bool]$config.bash_ast.log_both }
+        foreach ($name in @('executable','tree_sitter_bash_path','startup_timeout_ms','request_timeout_ms','max_wall_ms','max_text_bytes','max_requests_per_call','max_depth','arithmetic_values','on_unavailable','dynamic_args_safe')) {
+            if ($config.bash_ast.PSObject.Properties[$name]) { $bashAst.$name = $config.bash_ast.$name }
+        }
+        if ($config.bash_ast.PSObject.Properties['expected_versions']) {
+            foreach ($name in @('tree_sitter','tree_sitter_bash')) {
+                if ($config.bash_ast.expected_versions.PSObject.Properties[$name]) { $bashAst.expected_versions.$name = "$($config.bash_ast.expected_versions.$name)" }
+            }
+        }
+    }
+    $config._compiled | Add-Member -MemberType NoteProperty -Name 'bashAst' -Value $bashAst -Force
+
+    $shellResolution = [PSCustomObject]@{
+        powershell_native_args = 'both'
+        rules = Get-DefaultShellRules
+        default = [PSCustomObject]@{ windows = 'powershell'; linux = 'bash'; macos = 'bash' }
+    }
+    if ($config.PSObject.Properties['shell_resolution']) {
+        $rawResolution = $config.shell_resolution
+        if ($rawResolution.PSObject.Properties['powershell_native_args']) { $shellResolution.powershell_native_args = "$($rawResolution.powershell_native_args)" }
+        if ($rawResolution.PSObject.Properties['rules'] -and $null -ne $rawResolution.rules) { $shellResolution.rules = @($rawResolution.rules) }
+        if ($rawResolution.PSObject.Properties['default']) {
+            foreach ($os in @('windows', 'linux', 'macos')) {
+                if ($rawResolution.default.PSObject.Properties[$os]) { $shellResolution.default.$os = "$($rawResolution.default.$os)" }
+            }
+        }
+    }
+    $config._compiled | Add-Member -MemberType NoteProperty -Name 'shellResolution' -Value $shellResolution -Force
 
     # Bridge validated safe_expressions.python (compiled in Test-ConfigSchema)
     if ($config.PSObject.Properties['_safePython']) {

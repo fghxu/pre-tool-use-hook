@@ -24,7 +24,38 @@ if (Test-Path "$PSScriptRoot\Classifier.ps1") {
 
 # Load config, optionally override strictness for testing
 $configFile = if ($ConfigPath) { $ConfigPath } else { "$PSScriptRoot\..\config.json" }
+if (-not $ConfigPath) {
+    Write-Host "WARNING: -ConfigPath was not provided; falling back to repo-root config.json: $configFile"
+}
 $config = Load-Config -Path $configFile
+
+# Test-only seams. They are script-scope values, never environment variables,
+# and are cleared before every case so one case cannot steer the next one.
+function Reset-TestSeams {
+    $script:HostOsOverride = $null
+    $script:OuterShellOverride = $null
+    $script:BashAstOverride = $null
+}
+Reset-TestSeams
+
+function Get-TestAttribute {
+    param($TestCase, [string]$Name)
+    if ($TestCase -is [System.Xml.XmlElement]) {
+        return $TestCase.GetAttribute($Name).Trim()
+    }
+    return ''
+}
+
+function Set-TestBashAstClassifier {
+    param($Config, [string]$Classifier)
+    if (-not $Classifier) { return }
+    if ($Config.PSObject.Properties['_compiled'] -and $Config._compiled.PSObject.Properties['bashAst']) {
+        $Config._compiled.bashAst | Add-Member -MemberType NoteProperty -Name 'classifier' -Value $Classifier -Force
+    }
+    if ($Config.PSObject.Properties['bash_ast']) {
+        $Config.bash_ast | Add-Member -MemberType NoteProperty -Name 'classifier' -Value $Classifier -Force
+    }
+}
 if ($Strictness) {
     $config.global_modifying_strictness = $Strictness
 }
@@ -117,10 +148,39 @@ for ($i = 0; $i -lt $total; $i++) {
     Write-Host -NoNewline "`r$progressMsg"
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Reset-TestSeams
+
+    $hostOs = Get-TestAttribute $tc 'host-os'
+    if (-not $hostOs) { $hostOs = 'windows' }
+    $caseIde = Get-TestAttribute $tc 'ide'
+    if (-not $caseIde) { $caseIde = 'ClaudeCode' }
+    $outerShell = Get-TestAttribute $tc 'outer-shell'
+    if (-not $outerShell) { $outerShell = 'auto' }
+    $bashClassifier = Get-TestAttribute $tc 'bash-classifier'
+    $originalClassifier = $null
+    if ($config.PSObject.Properties['bash_ast']) { $originalClassifier = "$($config.bash_ast.classifier)" }
+    if ($config._compiled.PSObject.Properties['bashAst']) { $originalClassifier = "$($config._compiled.bashAst.classifier)" }
 
     try {
-        if ($ClassifierLoaded) {
-            # Build a mock $rawInput PSCustomObject
+        if ($hostOs -notin @('windows', 'linux', 'macos')) {
+            $result = [PSCustomObject]@{
+                Decision = 'error'
+                Reason   = "invalid host-os: $hostOs"
+            }
+        }
+        elseif ($outerShell -notin @('auto', 'powershell', 'bash')) {
+            $result = [PSCustomObject]@{
+                Decision = 'error'
+                Reason   = "invalid outer-shell: $outerShell"
+            }
+        }
+        else {
+            $script:HostOsOverride = $hostOs
+            if ($outerShell -ne 'auto') { $script:OuterShellOverride = $outerShell }
+            Set-TestBashAstClassifier $config $bashClassifier
+
+            # Build a mock $rawInput PSCustomObject. Keep auto-IDE payloads free
+            # of timestamp/permission_mode so majority-vote detection is exercised.
             if ($null -ne $toolInputJson) {
                 $toolInput = ($toolInputJson | ConvertFrom-Json)
             }
@@ -131,13 +191,23 @@ for ($i = 0; $i -lt $total; $i++) {
                 tool_name  = $toolName
                 tool_input = $toolInput
             }
-            $result = Invoke-Classify -RawInput $rawInput -IDE "ClaudeCode" -Config $config
-        }
-        else {
-            # Auto-fail: Classifier.ps1 not loaded (TDD red phase)
-            $result = [PSCustomObject]@{
-                Decision = "fail"
-                Reason   = "Classifier.ps1 not loaded -- all tests expected to fail in TDD red phase"
+            $effectiveIde = $caseIde
+            $decisive = $true
+            if ($caseIde -eq 'auto') {
+                $detection = Get-IdeDetection -InputObject $rawInput
+                $effectiveIde = "$($detection.IDE)"
+                $decisive = [bool]$detection.Decisive
+            }
+            $shellInfo = Resolve-OuterShell -HostOs $hostOs -IDE $effectiveIde -Decisive $decisive -ToolName $toolName -Config $config
+            if ($ClassifierLoaded) {
+                $result = Invoke-Classify -RawInput $rawInput -IDE $effectiveIde -Config $config -OuterShell $shellInfo.Shell -ShellSource $shellInfo.Source
+            }
+            else {
+                # Auto-fail: Classifier.ps1 not loaded (TDD red phase)
+                $result = [PSCustomObject]@{
+                    Decision = "fail"
+                    Reason   = "Classifier.ps1 not loaded -- all tests expected to fail in TDD red phase"
+                }
             }
         }
     }
@@ -146,6 +216,10 @@ for ($i = 0; $i -lt $total; $i++) {
             Decision = "error"
             Reason   = $_.Exception.Message
         }
+    }
+    finally {
+        if ($originalClassifier) { Set-TestBashAstClassifier $config $originalClassifier }
+        Reset-TestSeams
     }
 
     $sw.Stop()
@@ -238,7 +312,21 @@ for ($i = 0; $i -lt $total; $i++) {
 
     $matchedPatternOk = (-not $subresultMatchedPatternAttr) -or (@($result.SubResults | Where-Object { "$($_.MatchedPattern)" -like "*$subresultMatchedPatternAttr*" }).Count -gt 0)
 
-    if ($decisionOk -and $reasonOk -and $tierOk -and $subReasonOk -and $reasonNotOk -and $subCountOk -and $noTierOk -and $matchedPatternOk) {
+    # Bash AST harness assertions. Missing metadata is a failed assertion, not
+    # an implicit pass: the meta suite uses this to prove the checks are real.
+    $subresultOrigin = Get-TestAttribute $tc 'subresult-origin'
+    $subresultDisplayContains = Get-TestAttribute $tc 'subresult-display-contains'
+    $astDecision = Get-TestAttribute $tc 'ast-decision'
+    $legacyDecision = Get-TestAttribute $tc 'legacy-decision'
+    $shellSource = Get-TestAttribute $tc 'shell-source'
+    $originOk = (-not $subresultOrigin) -or (@($result.SubResults | Where-Object { "$($_.Origin)" -eq $subresultOrigin }).Count -gt 0)
+    $displayOk = (-not $subresultDisplayContains) -or (@($result.SubResults | Where-Object { "$($_.DisplayText)" -like "*$subresultDisplayContains*" }).Count -gt 0)
+    $bashLog = $result.PSObject.Properties['BashAstLog']
+    $astDecisionOk = (-not $astDecision) -or ($bashLog -and "$($bashLog.Value.ast_decision)" -eq $astDecision)
+    $legacyDecisionOk = (-not $legacyDecision) -or ($bashLog -and "$($bashLog.Value.legacy_decision)" -eq $legacyDecision)
+    $shellSourceOk = (-not $shellSource) -or ("$($result.ShellSource)" -eq $shellSource)
+
+    if ($decisionOk -and $reasonOk -and $tierOk -and $subReasonOk -and $reasonNotOk -and $subCountOk -and $noTierOk -and $matchedPatternOk -and $originOk -and $displayOk -and $astDecisionOk -and $legacyDecisionOk -and $shellSourceOk) {
         $passed++
     }
     else {
@@ -283,6 +371,11 @@ for ($i = 0; $i -lt $total; $i++) {
             $pats = (@($result.SubResults | ForEach-Object { "$($_.Command)=$($_.MatchedPattern)" }) -join ', ')
             Write-Host "  SubResult MatchedPattern must contain: '$subresultMatchedPatternAttr'  (actual: $pats)"
         }
+        if ($subresultOrigin) { Write-Host "  SubResult origin must include: '$subresultOrigin'" }
+        if ($subresultDisplayContains) { Write-Host "  SubResult DisplayText must contain: '$subresultDisplayContains'" }
+        if ($astDecision) { Write-Host "  ast-decision must be: '$astDecision'" }
+        if ($legacyDecision) { Write-Host "  legacy-decision must be: '$legacyDecision'" }
+        if ($shellSource) { Write-Host "  shell-source must be: '$shellSource' (actual: $($result.ShellSource))" }
         Write-Host "  Expected: $($fail.Expected)  Got: $($fail.Got)"
         Write-Host "  Classifier said: $($fail.Reason)"
         Write-Host ""
