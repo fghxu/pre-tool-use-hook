@@ -209,10 +209,10 @@ Ship `src/bash_ast.py` with golden contract tests, the installer, and the `bash_
 
 1. Protocol 1, newline-delimited JSON, exactly as design Section 8.2, including the `line`, `argv_glob`, `subscript` and `declaration` rules, the `arith` kind, the `arith` and `argv_indirect` fields, the `test_names` field, and default-value expansions recorded as assignments (design Section 8.2 field rules 1, 6, 9 and 10).
 2. `Install-BashAst.ps1` (design Section 8.11):
-   - `-VenvPath`, default `$HOME/.pretoolhook/venv-bash-ast`;
+   - `-VenvPath <rooted folder>`, default `$HOME/.pretoolhook/venv-bash-ast`;
    - checks the base Python is 3.10 or newer;
    - without `-FromClone`: `pip install --require-hashes --only-binary=:all: -r tools/bash-ast/requirements.lock`;
-   - with `-FromClone`: verify `src/parser.c`, `src/scanner.c` and `tree-sitter.json` exist; install `tree-sitter`, `setuptools` and wheel from the lock file; then `pip install --no-deps --no-build-isolation`;
+   - with `-FromClone <rooted clone path>`: verify `src/parser.c`, `src/scanner.c` and `tree-sitter.json` exist; install `tree-sitter`, `setuptools` and wheel from the lock file; then `pip install --no-deps --no-build-isolation <clone>`;
    - prints the `bash_ast.executable` value to put into `config.local.json`.
 3. `ConfigLoader` compiles the block into `$config._compiled.bashAst`:
    - block absent => classifier `legacy`, `log_both` false;
@@ -340,8 +340,8 @@ Decide the outer shell from host OS, agent and tool (D-3). Log it on every recor
 
 ### S2.3 Contract
 
-1. `Get-IdeDetection -InputObject` returns `@{ IDE; Decisive }`. `Decisive` is false only when `Detect-IDE` reached its majority-vote fallback.
-2. `Resolve-OuterShell -HostOs -IDE -Decisive -ToolName -Config` returns `@{ Shell; Source; RuleIndex }`.
+1. `Get-IdeDetection -InputObject <payload>` returns `@{ IDE; Decisive }`. `Decisive` is false only when `Detect-IDE` reached its majority-vote fallback.
+2. `Resolve-OuterShell -HostOs <os> -IDE <ide> -Decisive <bool> -ToolName <name> -Config <config>` returns `@{ Shell; Source; RuleIndex }`.
 3. Rule match order: exact `(os, ide, tool)` -> `(os, ide, *)` -> `(os, *, *)` -> default.
 4. Not decisive => default for the host OS, `Source "os-default(ide-uncertain)"`.
 
@@ -394,9 +394,9 @@ Classify bash text with the AST (outer shell bash, and ssh or other wrappers wri
 
 ### S3.3 Contract
 
-1. BashFrontEnd -Text -IsRemote -Cwd -Depth -Config -Session returns sub-command entries with the existing shape plus Origin, Argv, ArgvStatic, RemoteHost, DisplayText, Line.
+1. BashFrontEnd -Text <string> -IsRemote <bool> -Cwd <string> -Depth <int> -Config <config> -Session <session> returns sub-command entries with the existing shape plus Origin, Argv, ArgvStatic, RemoteHost, DisplayText, Line.
 
-2. Resolve-PathPolicy -Remote $true -Cwd : relative paths resolve against the given folder; the CWD and workspace-folder steps are skipped; every other step is unchanged. An unknown folder => ask for relative paths.
+2. Resolve-PathPolicy -Remote $true -Cwd <folder>: relative paths resolve against the given folder; the CWD and workspace-folder steps are skipped; every other step is unchanged. An unknown folder => ask for relative paths.
 3. Dual run: the non-deciding classifier also runs and is logged (log_both true). Each pass starts with Reset-ScriptDrilldownState, PyAstChecksUsed 0, CwdChangedInCall false and TokenizerDivergence false. A hook call without bash parts runs one pass.
 4. Session failures and the max_wall_ms budget map to bash_ast.on_unavailable.
 5. bash_ast.arithmetic_values selects only item c of design Section 8.4.8 rule 2. Every other rule of Section 8.4.8 behaves the same in "strict" and "lenient".
@@ -607,7 +607,7 @@ Commands typed in PowerShell that carry Linux text (ssh, bash -c, sh -c, docker 
 
 ### S4.3 Contract
 
-1. Get-NativeArgv -CommandAst -Mode standard|legacy returns @{ Argv; Dynamic; Reject } where Reject is set for --% and splatting.
+1. Get-NativeArgv -CommandAst <ast> -Mode standard|legacy returns @{ Argv; Dynamic; Reject } where Reject is set for --% and splatting.
 2. powershell_native_args "both": both lists are always computed; the second classification is skipped only when they are identical.
 3. Golden lists: Capture-NativeArgv.ps1 runs an argument printer through powershell.exe 5.1 (Legacy) and pwsh 7 (Standard) for every BA-S4 command and stores the real lists. Get-NativeArgv must return exactly those lists.
 4. ProxyCommand, LocalCommand and KnownHostsCommand follow design D-9 item 6: outer shell bash => the value is local bash text for BashFrontEnd; outer shell PowerShell on Windows => the value is one CreateProcess command line, split with the Windows rules and classified as one local argument list (a shell or script interpreter as program => ask; LocalCommand and KnownHostsCommand also ask on any of & | < > ^ % ( ) or a double quote). % tokens are substituted first. The value never reaches the dos_cmd path (review v2 V2-B3). The program word is reduced to its name (folder, .exe and .com removed, lower case) before the shell check, and a .bat or .cmd program asks because Windows runs it through cmd.exe; without -p, %p is 22, and without a user, %r is the placeholder USER (review v3 V3-3).
