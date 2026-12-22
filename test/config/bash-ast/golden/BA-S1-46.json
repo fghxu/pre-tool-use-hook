@@ -1,0 +1,42 @@
+{
+  "case": "BA-S1-46",
+  "request": {
+    "id": "BA-S1-46",
+    "text": "for ((i=0; i<3; i++)); do :; done"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "arith",
+        "arith_contains": [
+          {
+            "kind": "for (( ))",
+            "operands_contains": [
+              {
+                "type": "name",
+                "value": "i"
+              },
+              {
+                "type": "number",
+                "value": "0"
+              },
+              {
+                "type": "name",
+                "value": "i"
+              },
+              {
+                "type": "number",
+                "value": "3"
+              },
+              {
+                "type": "name",
+                "value": "i"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

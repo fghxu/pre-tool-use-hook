@@ -1,0 +1,15 @@
+{
+  "case": "BA-S4-G06",
+  "command": "ssh web1 'echo \"a; rm -rf /opt/app\"'",
+  "legacy": [
+    "web1",
+    "echo a;",
+    "rm",
+    "-rf",
+    "/opt/app"
+  ],
+  "standard": [
+    "web1",
+    "echo \"a; rm -rf /opt/app\""
+  ]
+}

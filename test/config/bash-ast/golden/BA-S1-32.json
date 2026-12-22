@@ -1,0 +1,25 @@
+{
+  "case": "BA-S1-32",
+  "request": {
+    "id": "BA-S1-32",
+    "text": "ls /tmp && cat <<'EOF'\nhi\nEOF"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "ls",
+        "stdin": []
+      },
+      {
+        "head": "cat",
+        "stdin_contains": [
+          {
+            "kind": "heredoc",
+            "quoted": true
+          }
+        ]
+      }
+    ]
+  }
+}

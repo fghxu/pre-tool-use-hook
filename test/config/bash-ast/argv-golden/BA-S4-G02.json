@@ -1,0 +1,19 @@
+{
+  "case": "BA-S4-G02",
+  "command": "docker '' exec app1 rm -rf /opt/app",
+  "legacy": [
+    "exec",
+    "app1",
+    "rm",
+    "-rf",
+    "/opt/app"
+  ],
+  "standard": [
+    "",
+    "exec",
+    "app1",
+    "rm",
+    "-rf",
+    "/opt/app"
+  ]
+}

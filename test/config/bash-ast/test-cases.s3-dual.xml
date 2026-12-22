@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S3 dual-run decide/log suite. Fixture: config.json (log_both true). -->
+<commands>
+  <category-group name="BashAst-S3-Dual">
+    <test-case category="BA-S3-50" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" bash-classifier="ast" ast-decision="allow" legacy-decision="ask">
+      <description>ast decides allow, legacy asks; dual log</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "ls /x 2>/dev/null"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-51" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" bash-classifier="legacy" ast-decision="allow" legacy-decision="ask">
+      <description>legacy decides ask, ast allows; dual log</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "ls /x 2>/dev/null"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-52" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" bash-classifier="ast" ast-decision="allow" legacy-decision="allow">
+      <description>ast allow legacy allow agree</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh -l u host1 "ls /home"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-59" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>windows Copilot PowerShell command never starts sidecar</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem C:\x]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-D01" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" bash-classifier="ast" ast-decision="ask">
+      <description>dual-run ast ask legacy allow disagreement</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 'echo $(rm -rf /opt/app)']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-D02" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" bash-classifier="legacy" legacy-decision="ask">
+      <description>dual-run legacy ask ast allow disagreement, legacy decides</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "ls /x 2>/dev/null"]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

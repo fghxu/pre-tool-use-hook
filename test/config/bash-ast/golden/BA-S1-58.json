@@ -1,0 +1,22 @@
+{
+  "case": "BA-S1-58",
+  "request": {
+    "id": "BA-S1-58",
+    "text": "cat < file.txt"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "cat",
+        "stdin_contains": [
+          {
+            "kind": "file",
+            "path": "file.txt",
+            "static": true
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "case": "BA-S1-11",
+  "request": {
+    "id": "BA-S1-11",
+    "text": "FOO=$(rm -rf /) ls"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "ls"
+      },
+      {
+        "head": "rm",
+        "context_contains": [
+          "command_substitution"
+        ]
+      }
+    ]
+  }
+}

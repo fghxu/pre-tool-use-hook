@@ -1,0 +1,20 @@
+{
+  "case": "BA-S1-51",
+  "request": {
+    "id": "BA-S1-51",
+    "text": "[ -v x -a -R y ]"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "test",
+        "test_names_contains": [
+          {
+            "static": false
+          }
+        ]
+      }
+    ]
+  }
+}

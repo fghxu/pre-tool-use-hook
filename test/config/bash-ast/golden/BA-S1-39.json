@@ -1,0 +1,16 @@
+{
+  "case": "BA-S1-39",
+  "request": {
+    "id": "BA-S1-39",
+    "text": "echo a\n# comment\nls /tmp"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "ls",
+        "line": 3
+      }
+    ]
+  }
+}

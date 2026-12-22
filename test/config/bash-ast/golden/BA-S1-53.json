@@ -1,0 +1,22 @@
+{
+  "case": "BA-S1-53",
+  "request": {
+    "id": "BA-S1-53",
+    "text": ": ${x=5}"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": ":",
+        "assignments_contains": [
+          {
+            "name": "x",
+            "value": "5",
+            "via": "default_expansion"
+          }
+        ]
+      }
+    ]
+  }
+}

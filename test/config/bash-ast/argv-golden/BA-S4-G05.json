@@ -1,0 +1,22 @@
+{
+  "case": "BA-S4-G05",
+  "command": "ssh -p 2222 web1 head -n 20 /var/log/messages",
+  "legacy": [
+    "-p",
+    "2222",
+    "web1",
+    "head",
+    "-n",
+    "20",
+    "/var/log/messages"
+  ],
+  "standard": [
+    "-p",
+    "2222",
+    "web1",
+    "head",
+    "-n",
+    "20",
+    "/var/log/messages"
+  ]
+}

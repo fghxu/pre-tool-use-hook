@@ -1,0 +1,18 @@
+{
+  "case": "BA-S1-64",
+  "request": {
+    "id": "BA-S1-64",
+    "text": "echo \"a\\\"b\""
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "argv_contains": [
+          "a\"b"
+        ]
+      }
+    ]
+  }
+}

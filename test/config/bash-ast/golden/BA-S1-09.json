@@ -1,0 +1,22 @@
+{
+  "case": "BA-S1-09",
+  "request": {
+    "id": "BA-S1-09",
+    "text": "ls /x 2>/dev/null"
+  },
+  "expect": {
+    "ok": true,
+    "invocations": [
+      {
+        "head": "ls",
+        "redirects_contains": [
+          {
+            "fd": 2,
+            "target": "/dev/null",
+            "kind": "write"
+          }
+        ]
+      }
+    ]
+  }
+}

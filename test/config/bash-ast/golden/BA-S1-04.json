@@ -1,0 +1,16 @@
+{
+  "case": "BA-S1-04",
+  "request": {
+    "id": "BA-S1-04",
+    "text": "$'\\x72m' -rf /x"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "rm",
+        "head_static": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "case": "BA-S1-34",
+  "request": {
+    "id": "BA-S1-34",
+    "text": "echo x > {/tmp/a,/etc/motd}"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "redirects_contains": [
+          {
+            "target_static": false
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "case": "BA-S1-12",
+  "request": {
+    "id": "BA-S1-12",
+    "text": "export X=$(rm -rf /)"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "declaration",
+        "head": "export",
+        "head_static": true
+      },
+      {
+        "head": "rm"
+      }
+    ]
+  }
+}

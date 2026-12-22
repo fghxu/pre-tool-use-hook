@@ -1,0 +1,30 @@
+{
+  "case": "BA-S1-44",
+  "request": {
+    "id": "BA-S1-44",
+    "text": "[[ $n -gt 0 ]]"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "test",
+        "arith_contains": [
+          {
+            "kind": "test_arith",
+            "operands_contains": [
+              {
+                "type": "name",
+                "value": "n"
+              },
+              {
+                "type": "number",
+                "value": "0"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

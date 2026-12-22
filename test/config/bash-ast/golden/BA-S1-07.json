@@ -1,0 +1,22 @@
+{
+  "case": "BA-S1-07",
+  "request": {
+    "id": "BA-S1-07",
+    "text": "grep -E '<id>(A|B)</id>' /f"
+  },
+  "expect": {
+    "ok": true,
+    "invocations": [
+      {
+        "head": "grep",
+        "argv": [
+          "grep",
+          "-E",
+          "<id>(A|B)</id>",
+          "/f"
+        ],
+        "redirects": []
+      }
+    ]
+  }
+}

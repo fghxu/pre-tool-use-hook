@@ -1,0 +1,24 @@
+{
+  "case": "BA-S1-15",
+  "request": {
+    "id": "BA-S1-15",
+    "text": "cat <<< \"$(rm -rf /)\""
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "cat",
+        "stdin_contains": [
+          {
+            "kind": "herestring",
+            "static": false
+          }
+        ]
+      },
+      {
+        "head": "rm"
+      }
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "case": "BA-S1-56",
+  "request": {
+    "id": "BA-S1-56",
+    "text": "echo \"a b\" > \"/tmp/a b\""
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "redirects_contains": [
+          {
+            "target": "/tmp/a b",
+            "target_static": true
+          }
+        ]
+      }
+    ]
+  }
+}

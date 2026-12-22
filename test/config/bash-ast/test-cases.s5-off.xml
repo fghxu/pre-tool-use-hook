@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S5 script_drilldown disabled suite. Fixture: config.drilldown-off.json. -->
+<commands>
+  <category-group name="BashAst-S5-Off">
+    <test-case category="BA-S5-11" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="not inspected">
+      <description>drilldown disabled quoted heredoc asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -s <<'EOF'
+df -h
+EOF]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-O01" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="not inspected">
+      <description>drilldown disabled bash script asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

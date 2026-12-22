@@ -1,0 +1,10 @@
+{
+  "case": "BA-S1-22",
+  "request": {
+    "id": "BA-S1-22",
+    "text": "case x in x) echo a;;& esac; rm -rf /x"
+  },
+  "expect": {
+    "ok": false
+  }
+}

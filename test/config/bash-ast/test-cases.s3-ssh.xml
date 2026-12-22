@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S3 remote (ssh/docker) bash suite. Fixture: config.json. -->
+<commands>
+  <category-group name="BashAst-S3-Ssh">
+    <test-case category="BA-S3-30" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" subresult-origin="bash-ast">
+      <description>remote ls with null redirect allowed, bash-ast origin</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "ls /x 2>/dev/null"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-31" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" subresult-tier="editable_path" subresult-matched-pattern="redirection-target">
+      <description>remote temp write allowed with editable_path tier</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "df -h > /tmp/disk.txt"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-32" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote relative report.txt resolves under ~ editable</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "df -h > report.txt"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-33" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote cd /opt/app then relative write is system ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cd /opt/app && df -h > r.txt"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-34" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote write /home/app not editable asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cat x > /home/app/config.txt"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-35" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>dynamic remote cd makes folder unknown asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 'cd "$D" && df -h > r.txt']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-36" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote rm temp file allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "rm /tmp/build.log"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-37" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote rm relative report under ~ allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "rm report.txt"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-38" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote rm /opt/app asks system path</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "rm -rf /opt/app"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-39" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote command substitution rm asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 'echo $(rm -rf /opt/app)']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-40" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>docker exec sh -c rm asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[docker exec app1 sh -c 'rm -rf /opt/app']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-41" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>local rm temp file allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[rm /tmp/build.log]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E40" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote no command allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E41" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote with option and host only allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh -T git@radcab]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E42" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote multiple positional args joined and allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E43" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote nested bash -c rm asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "bash -c 'rm -rf /opt/app'"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E44" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote unquoted backtick rm asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 'echo `rm -rf /opt/app`']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E45" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote write temp after cd etc stays temp allow</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cd /etc && cat hosts > /tmp/x"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E46" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote write relative after cd etc asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cd /etc && cat hosts > x"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E47" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote env -C /tmp rm allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "env -C /tmp rm r.txt"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-E48" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>remote sed -n single quoted script allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "sed -n '1p;\$p' /var/log/x"]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

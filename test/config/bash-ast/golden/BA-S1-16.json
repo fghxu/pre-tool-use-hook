@@ -1,0 +1,24 @@
+{
+  "case": "BA-S1-16",
+  "request": {
+    "id": "BA-S1-16",
+    "text": "cat <<EOF\n$(rm -rf /x)\nEOF"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "cat",
+        "stdin_contains": [
+          {
+            "kind": "heredoc",
+            "quoted": false
+          }
+        ]
+      },
+      {
+        "head": "rm"
+      }
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S4 strictness_gated ssh suite. Fixture: config.native-standard.json with -Strictness strict. -->
+<commands>
+  <category-group name="BashAst-S4-Strict">
+    <test-case category="BA-S4-21" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>strictness=strict ssh wrapper itself asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cat /etc/hosts"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-21B" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>strictness=strict bare ssh wrapper asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-STR01" expected="allow" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>strictness=strict non-ssh read-only still allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

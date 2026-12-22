@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S5 script_drilldown bash runner suite. Fixture: config.drilldown-bash.json; run with -Cwd fixture dir. -->
+<commands>
+  <category-group name="BashAst-S5-Drilldown">
+    <test-case category="BA-S5-01" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="read-only" subresult-display-contains="&lt;script:safe.sh&gt;">
+      <description>bash script safe allows with read-only reason</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-02" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="script bad.sh contains modifying command: rm -rf /opt/app (line 2)">
+      <description>bash script bad gives exact modifying reason with line</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/bad.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-03" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>ssh sh -s with local safe script stdin allowed remote</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 'sh -s' < ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-04" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>Get-Content producer rule pipes safe script to ssh bash -s</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Content ./scripts/safe.sh | ssh web1 bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-05" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>quoted literal heredoc bash -s allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -s <<'EOF'
+df -h
+EOF]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-06" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>unquoted heredoc bash -s asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -s <<EOF
+df -h
+EOF]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-07" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="recursive script">
+      <description>recursive source asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[source ./scripts/loop-a.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-08" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="too large">
+      <description>script over max_file_bytes asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/big.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-09" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="script file not found">
+      <description>missing script asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/missing.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-12" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>bash script then -c still treats first non-option as script</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/bad.sh -c 'echo safe']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-13" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>bash --rcfile asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash --rcfile ./scripts/bad.sh -ic 'echo safe']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-14" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-not-contains="recursive script invocation">
+      <description>drilldown safe script no false recursive mention</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-15" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="(line 3)">
+      <description>non-ASCII line numbers stay correct</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/utf8.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-16" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>wildcard Get-Content producer is a pipe ask</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Content ./scripts/*.sh | ssh web1 bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E01" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>sh runner safe script allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sh ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E02" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>dot source safe script allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[. ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E03" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>bash -s stdin file safe allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -s < ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E04" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>bash -s stdin file bad asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -s < ./scripts/bad.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E05" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>cat producer safe script to bash -s allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat ./scripts/safe.sh | bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E06" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>cat producer bad script to bash -s asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat ./scripts/bad.sh | bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E07" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>Get-Content producer safe to bash -s allows windows</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Content ./scripts/safe.sh | bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E08" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>Get-Content producer bad to bash -s asks windows</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Content ./scripts/bad.sh | bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E09" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>ssh bash -s with bad local script stdin asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 'bash -s' < ./scripts/bad.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E10" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>echo pipe to bash -s is not producer ask</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo 'rm -rf /opt/app' | bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E11" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>bash --init-file asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash --init-file ./scripts/bad.sh -c 'echo safe']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E12" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>quoted heredoc with modifying body asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -s <<'EOF'
+rm -rf /opt/app
+EOF]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E13" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>safe script followed by ls allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/safe.sh; ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E14" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>bad script followed by ls asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/bad.sh; ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E15" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>cat producer safe script to ssh bash -s allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[cat ./scripts/safe.sh | ssh web1 bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-E16" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>Get-Content recursive loop script asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Content ./scripts/loop-a.sh | bash -s]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

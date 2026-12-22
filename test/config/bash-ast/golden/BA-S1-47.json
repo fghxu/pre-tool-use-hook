@@ -1,0 +1,39 @@
+{
+  "case": "BA-S1-47",
+  "request": {
+    "id": "BA-S1-47",
+    "text": "echo ${a[k]} ${v:1:n}"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "arith_contains": [
+          {
+            "kind": "subscript",
+            "operands_contains": [
+              {
+                "type": "name",
+                "value": "k"
+              }
+            ]
+          },
+          {
+            "kind": "substring",
+            "operands_contains": [
+              {
+                "type": "number",
+                "value": "1"
+              },
+              {
+                "type": "name",
+                "value": "n"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

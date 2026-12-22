@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S5 runners [powershell] only suite. Fixture: config.drilldown-pwsh-only.json. -->
+<commands>
+  <category-group name="BashAst-S5-PwshOnly">
+    <test-case category="BA-S5-10" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="not inspected">
+      <description>bash runner not listed asks not inspected</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-P01" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-contains="not inspected">
+      <description>sh runner not listed asks not inspected</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[sh ./scripts/safe.sh]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

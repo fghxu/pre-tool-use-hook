@@ -1,0 +1,25 @@
+{
+  "case": "BA-S1-43",
+  "request": {
+    "id": "BA-S1-43",
+    "text": "(( 'a[$(rm -rf /x)]' ))"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_count": 1,
+    "invocations": [
+      {
+        "kind": "arith",
+        "arith_contains": [
+          {
+            "operands_contains": [
+              {
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

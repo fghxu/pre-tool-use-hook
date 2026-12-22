@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Config validation cases (S1/S2/S5/S6). The runner reads this file under both runtimes. -->
+<config-validation>
+  <case id="BA-S1-C01" slice="S1" fixture="config.bad-classifier.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C02" slice="S1" fixture="config.bad-on-unavailable.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C03" slice="S1" fixture="config.bad-executable.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C04" slice="S1" fixture="config.bad-tsb-unc.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C05" slice="S1" fixture="config.tsb-missing.json" expect="load" />
+  <case id="BA-S1-C06" slice="S1" fixture="config.bad-unknown-key.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C07" slice="S1" fixture="config.no-bash-ast.json" expect="load" compiled-classifier="legacy" compiled-log-both="false" />
+  <case id="BA-S1-C08" slice="S1" fixture="config.empty-bash-ast.json" expect="load" compiled-classifier="ast" compiled-log-both="true" />
+  <case id="BA-S1-C09" slice="S1" fixture="config.bad-max-wall.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C10" slice="S1" fixture="config.bad-dynamic-args.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C12" slice="S1" fixture="config.bad-arith.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C13" slice="S1" fixture="config.no-arith.json" expect="load" compiled-arith="strict" />
+  <case id="BA-S1-C14" slice="S1" fixture="config.bad-bash-ast-type.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C15" slice="S1" fixture="config.bad-dynamic-args-entry.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S2-C01" slice="S2" fixture="config.bad-shell-no-shell.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S2-C02" slice="S2" fixture="config.bad-shell-os.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S2-C03" slice="S2" fixture="config.bad-shell-fish.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S2-C04" slice="S2" fixture="config.bad-native-args.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S2-C05" slice="S2" fixture="config.no-shell-resolution.json" expect="load" />
+  <case id="BA-S2-C06" slice="S2" fixture="config.bad-shell-rule-missing-ide.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S2-C07" slice="S2" fixture="config.bad-shell-resolution-type.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S2-C08" slice="S2" fixture="config.bad-shell-default.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S5-C01" slice="S5" fixture="config.bad-drilldown-runner.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S6-C01" slice="S6" fixture="config.bad-wp-values.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S6-C02" slice="S6" fixture="config.bad-wp-decision.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S6-C03" slice="S6" fixture="config.bad-find-no-default.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S6-C04" slice="S6" fixture="config.wp-no-decision.json" expect="load" />
+  <case id="BA-S6-C05" slice="S6" fixture="config.bad-dash-on-present.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S6-C06" slice="S6" fixture="config.bad-double-dash.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S6-C07" slice="S6" fixture="config.bad-wp-regex.json" expect="throw" message-contains="Configuration validation failed" />
+  <case id="BA-S1-C11" slice="S1" kind="pinned-files-compiled" />
+  <case id="BA-S6-C04B" slice="S6" kind="write-path-decision-stamped" />
+</config-validation>

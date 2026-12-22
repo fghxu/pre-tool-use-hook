@@ -1,0 +1,14 @@
+{
+  "case": "BA-S4-G04",
+  "command": "ssh -o:ProxyCommand=\"calc.exe\" web1 uptime",
+  "legacy": [
+    "-o:ProxyCommand=calc.exe",
+    "web1",
+    "uptime"
+  ],
+  "standard": [
+    "-o:ProxyCommand=calc.exe",
+    "web1",
+    "uptime"
+  ]
+}

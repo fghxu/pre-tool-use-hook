@@ -1,0 +1,19 @@
+{
+  "case": "BA-S1-38",
+  "request": {
+    "id": "BA-S1-38",
+    "text": "export 'PATH=/tmp/evil'"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "declaration",
+        "head": "export",
+        "argv_contains": [
+          "PATH=/tmp/evil"
+        ]
+      }
+    ]
+  }
+}

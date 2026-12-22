@@ -1,0 +1,16 @@
+{
+  "case": "BA-S1-40",
+  "request": {
+    "id": "BA-S1-40",
+    "text": "# non-ASCII text \u4e2d\u6587 on line 1\nrm -rf /x"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "rm",
+        "line": 2
+      }
+    ]
+  }
+}

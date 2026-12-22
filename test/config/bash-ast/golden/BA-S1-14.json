@@ -1,0 +1,26 @@
+{
+  "case": "BA-S1-14",
+  "request": {
+    "id": "BA-S1-14",
+    "text": "cat < <(rm -rf /)"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "cat",
+        "stdin_contains": [
+          {
+            "kind": "file"
+          }
+        ]
+      },
+      {
+        "head": "rm",
+        "context_contains": [
+          "process_substitution"
+        ]
+      }
+    ]
+  }
+}

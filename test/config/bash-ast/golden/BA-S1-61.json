@@ -1,0 +1,11 @@
+{
+  "case": "BA-S1-61",
+  "request": {
+    "id": "BA-S1-61",
+    "text": ""
+  },
+  "expect": {
+    "ok": true,
+    "invocations": []
+  }
+}

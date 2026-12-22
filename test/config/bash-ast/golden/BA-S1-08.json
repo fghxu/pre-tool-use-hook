@@ -1,0 +1,18 @@
+{
+  "case": "BA-S1-08",
+  "request": {
+    "id": "BA-S1-08",
+    "text": "sed -n '1p;$p' /var/log/x"
+  },
+  "expect": {
+    "ok": true,
+    "invocations": [
+      {
+        "head": "sed",
+        "argv_contains": [
+          "1p;$p"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S3 arithmetic_values=lenient variant suite. Fixture: config.arith-lenient.json. -->
+<commands>
+  <category-group name="BashAst-S3-ArithLenient">
+    <test-case category="BA-S3-103" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>strict case allowed under lenient arithmetic</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[n=$(wc -l < /etc/hosts); echo $((n + 1))]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-104L" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>strict 104 allowed under lenient arithmetic</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[c=$(grep -c x /etc/hosts); [[ $c -gt 0 ]]]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-96L" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>static text with [ and $ still asks in lenient</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[x='a[$(rm -rf /opt/app)]'; echo $((x))]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-117L" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>printf -v static text still asks in lenient</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[x=1; printf -v x 'a[$(rm -rf /opt/app)]'; echo $((x))]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-118L" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>for word static text still asks in lenient</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[for x in 'a[$(rm -rf /opt/app)]'; do echo $((x)); done]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-119L" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>default expansion static text still asks in lenient</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[echo "${x:='a[$(rm -rf /opt/app)]'}"; echo $((x))]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-120L" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>RANDOM assignment still asks in lenient</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[RANDOM='a[$(rm -rf /opt/app)]']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-L01" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>lenient still allows variable from output in $(( ))</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[c=$(grep -c x /etc/hosts); echo $((c * 2))]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-L02" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>lenient still asks indirect reference</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[x='a[$(rm -rf /opt/app)]'; echo "${!x}"]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

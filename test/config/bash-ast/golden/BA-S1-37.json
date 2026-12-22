@@ -1,0 +1,20 @@
+{
+  "case": "BA-S1-37",
+  "request": {
+    "id": "BA-S1-37",
+    "text": "PATH[0]=/tmp/evil ls"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "assignments_contains": [
+          {
+            "name": "PATH",
+            "subscript": true
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "case": "BA-S1-65",
+  "request": {
+    "id": "BA-S1-65",
+    "text": "if true; then rm -f /tmp/x; fi"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "rm",
+        "context_contains": [
+          "if"
+        ]
+      }
+    ]
+  }
+}

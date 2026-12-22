@@ -1,0 +1,22 @@
+{
+  "case": "BA-S1-59",
+  "request": {
+    "id": "BA-S1-59",
+    "text": "echo a >> /tmp/log"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "redirects_contains": [
+          {
+            "op": ">>",
+            "kind": "append",
+            "target": "/tmp/log"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S0 TestRunner meta suite. Expected per runtime: Total=10 Passed=5 Failed=5 (fails 02,03,05,07,09). Fixture: config.meta.json. -->
+<commands>
+  <category-group name="BashAst-S0-Meta">
+    <test-case category="META-S0-01-control" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>control allow without new assertions</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-02-subresult-origin-violation" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" subresult-origin="bash-ast">
+      <description>wrong subresult-origin must FAIL</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-03-legacy-decision-violation" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" legacy-decision="ask">
+      <description>wrong legacy-decision must FAIL</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-04-host-os-bash-legacy" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" bash-classifier="legacy">
+      <description>host-os linux + ide + tool + bash-classifier legacy</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-05-invalid-host-os-error" expected="allow" host-os="solaris" ide="Copilot" outer-shell="auto">
+      <description>host-os=solaris must be reported as a test error</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-06-after-invalid-case" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>next case after invalid host-os must run normally (seam reset)</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-07-ast-decision-violation" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" ast-decision="ask">
+      <description>wrong ast-decision must FAIL</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-08-legacy-decision-ok" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" legacy-decision="allow">
+      <description>legacy-decision=allow must PASS on Get-Date</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-09-display-contains-violation" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" subresult-display-contains="no-such-display-text-zzz">
+      <description>wrong subresult-display-contains must FAIL</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="META-S0-10-control-ask" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>control ask without new assertions</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Remove-Item C:\x]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

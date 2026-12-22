@@ -1,0 +1,17 @@
+{
+  "case": "BA-S4-G01",
+  "command": "ssh -i 'C:\\my dir\\' 'dummy web1 rm -rf /opt/app'",
+  "legacy": [
+    "-i",
+    "C:\\my dir\" dummy",
+    "web1",
+    "rm",
+    "-rf",
+    "/opt/app"
+  ],
+  "standard": [
+    "-i",
+    "C:\\my dir\\",
+    "dummy web1 rm -rf /opt/app"
+  ]
+}

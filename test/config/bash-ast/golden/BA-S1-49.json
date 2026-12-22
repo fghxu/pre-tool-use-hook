@@ -1,0 +1,22 @@
+{
+  "case": "BA-S1-49",
+  "request": {
+    "id": "BA-S1-49",
+    "text": "[ -v 'a[$(rm -rf /x)]' ]"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "test",
+        "test_names_contains": [
+          {
+            "op": "-v",
+            "value": "a[$(rm -rf /x)]",
+            "static": true
+          }
+        ]
+      }
+    ]
+  }
+}

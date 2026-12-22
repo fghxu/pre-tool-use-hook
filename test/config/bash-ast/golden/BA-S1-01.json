@@ -1,0 +1,14 @@
+{
+  "case": "BA-S1-01",
+  "request": {
+    "op": "hello"
+  },
+  "expect": {
+    "ok": true,
+    "protocol": 1,
+    "versions": {
+      "tree_sitter": "0.25.2",
+      "tree_sitter_bash": "0.25.1"
+    }
+  }
+}

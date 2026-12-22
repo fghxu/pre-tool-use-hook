@@ -1,0 +1,306 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S4 PowerShell->bash bridging, ssh wrapper, golden native args (powershell_native_args=both). Fixture: config.native-both.json. -->
+<commands>
+  <category-group name="BashAst-S4-Both">
+    <test-case category="BA-S4-01" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" subresult-origin="bash-ast" subresult-display-contains="&lt;ssh:web1&gt; cat /etc/hosts">
+      <description>remote ssh cat allowed with bash-ast origin and display text</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cat /etc/hosts"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-02" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ssh -l then remote rm asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -l fxu-s solratequote1 "ls /home; rm /home/a.txt"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-03" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" subresult-origin="bash-ast">
+      <description>D5 PowerShell single-quote doubling stays one sed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 'sed -n ''1p;$p'' /var/log/x']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-04" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>D1 quoted redirect inside remote arg asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "echo '<a>' > /etc/motd"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-05" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>dynamic value of safe ssh option allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -i $key -o BatchMode=yes ec2-user@h1 'cat /etc/x']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-06" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto" reason-contains="PowerShell-expanded">
+      <description>PowerShell-expanded remote command asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh h1 "awk '{print $0}' /f"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-07" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto" reason-contains="PowerShell parse error">
+      <description>PowerShell parse error on &lt; redirection asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh h1 "sh -s" < "C:\x.sh"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-08" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ssh with no remote command allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-09" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ssh -T git@ allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -T git@radcab]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-10" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ssh -V allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -V]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-11" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ssh -G web1 allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -G web1]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-12" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ssh -N -L port forward only allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -N -L 8080:localhost:80 web1]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-13" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ProxyCommand PowerShell cmdlet asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand="Remove-Item C:\x -Recurse" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-14" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>LocalCommand echo classified allow</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o LocalCommand="echo connected" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-15" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>-F config file asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -F C:\cfg\ssh_config web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-16" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>outer PowerShell redirect local workspace write allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "df -h" > report.txt]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-17" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>native_args both Legacy list splits remote rm asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 'echo "a; rm -rf /opt/app"']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-19" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>bash -c rm wrapper asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[bash -c 'rm -rf /opt/app']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-20" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>Get-Content piped to ssh bash -s asks when drilldown disabled</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Content ./x.sh | ssh web1 bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-22" expected="allow" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>outer bash ssh cat allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cat /etc/hosts"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-23" expected="ask" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>outer bash pwsh -Command Remove-Item asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -Command 'Remove-Item C:\x -Recurse']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-24" expected="allow" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>outer bash pwsh -Command Get-Item allowed</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -NoProfile -Command 'Get-Item -LiteralPath C:\x | Select-Object Length']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-25" expected="ask" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>outer bash pwsh -EncodedCommand asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[pwsh -EncodedCommand ZQBjAGgAbwAgADEA]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-26" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>stop-parsing token --% asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh --% web1 "rm -rf /opt/app"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-27" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>Legacy trailing backslash split asks with both</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -i 'C:\my dir\' 'dummy web1 rm -rf /opt/app']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-28" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>dynamic -o value asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o $opt web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-29" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>-oProxyCommand=calc.exe two native args asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -oProxyCommand=calc.exe web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-30" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>lowercase proxycommand with space value asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o "proxycommand Remove-Item C:\x -Recurse" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-31" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>-E log file Windows system path asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -E C:\Windows\System32\drivers\etc\hosts web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-32" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>static numbers p/head options allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -p 2222 web1 head -n 20 /var/log/messages]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-33" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>standard quoting case under both asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "python3 -Ic ""import json; print(json.dumps({'a':1}))"""]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-34" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>-o RemoteCommand rm asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o RemoteCommand="rm -rf /opt/app" web1]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-35" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>splatting @sshArgs asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh @sshArgs web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-36" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>Remove-Item stays local before ssh wrapper</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Remove-Item .\a.tmp; ssh web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-37" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto" reason-contains="PowerShell parse error">
+      <description>stray closing paren PowerShell parse error asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "uptime" )]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-38" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>clustered -vo ProxyCommand asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -vo ProxyCommand=calc.exe web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-39" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>LocalCommand with quote-redirect asks under item c</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o LocalCommand="echo 'x>y' > C:\Windows\System32\drivers\etc\hosts" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-40" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ProxyCommand unknown program asks no snake_case allowance</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand="evil_backdoor -flag" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-41" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ProxyCommand ssh.exe direct program allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand="ssh.exe -W %h:%p bastion" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-42" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ProxyCommand cmd /c asks shell program</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand="cmd /c type C:\x" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-43" expected="ask" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>outer bash ProxyCommand value parsed as bash finds rm</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand='nc %h %p; rm -rf /opt/app' web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-44" expected="ask" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>outer bash host with semicolon fails host character rule</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand='nc %h %p' 'web1;rm -rf /opt/app' uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-45" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ProxyCommand CMD.EXE normalized to cmd asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand="C:\Windows\System32\CMD.EXE /c ver" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-46" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ProxyCommand jump.bat runs through cmd asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand="C:\tools\jump.bat %h" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-47" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ProxyCommand full ssh.exe path normalized allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o ProxyCommand="C:\Windows\System32\OpenSSH\ssh.exe -W %h:%p bastion" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X01" expected="ask" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>outer bash powershell -Command Remove-Item asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[powershell -NoProfile -Command 'Remove-Item C:\x -Recurse']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X02" expected="allow" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>outer bash powershell -Command Get-Item allows</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[powershell -NoProfile -Command 'Get-Item -LiteralPath C:\x']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X03" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ssh -o safe option with no remote command allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o "StrictHostKeyChecking=no" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X04" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>ssh dynamic safe -i and static -p allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -p 2222 -i $key web1 cat /etc/x]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X05" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>dynamic -F config asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -F $cfg web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X06" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>remote temp write allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "ls /tmp > /tmp/out"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X07" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>remote system rm asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "rm -rf /opt/app"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X08" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>remote semicolon ls then rm asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "ls /tmp; rm -rf /opt/app"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X09" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>remote echo ok allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "echo ok"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X10" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>remote cd etc relative write asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cd /etc && cat hosts > x"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X11" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>remote pipeline read-only allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cat /etc/hosts | grep localhost"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X12" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>-o RemoteCommand ls allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o RemoteCommand="ls /tmp" web1]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X13" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>bash wrapper ls allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[bash -c "ls /tmp"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X14" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>sh wrapper rm asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[sh -c 'rm -rf /opt/app']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X15" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>Get-Content pipe to bash -s asks with drilldown disabled</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Content ./x.sh | bash -s]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

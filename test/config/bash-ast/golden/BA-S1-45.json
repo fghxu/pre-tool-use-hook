@@ -1,0 +1,20 @@
+{
+  "case": "BA-S1-45",
+  "request": {
+    "id": "BA-S1-45",
+    "text": "echo \"${!x}\" ${!pre*}"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "argv_indirect": [
+          false,
+          true,
+          false
+        ]
+      }
+    ]
+  }
+}

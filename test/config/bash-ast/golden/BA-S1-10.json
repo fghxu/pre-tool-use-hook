@@ -1,0 +1,24 @@
+{
+  "case": "BA-S1-10",
+  "request": {
+    "id": "BA-S1-10",
+    "text": "c=\"rm -rf /o\"; $c"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "assignment",
+        "assignments_contains": [
+          {
+            "name": "c"
+          }
+        ]
+      },
+      {
+        "kind": "command",
+        "head_static": false
+      }
+    ]
+  }
+}

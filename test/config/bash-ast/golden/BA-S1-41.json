@@ -1,0 +1,27 @@
+{
+  "case": "BA-S1-41",
+  "request": {
+    "id": "BA-S1-41",
+    "text": "echo ~/report.txt"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "argv": [
+          "echo",
+          "~/report.txt"
+        ],
+        "argv_static": [
+          true,
+          true
+        ],
+        "argv_glob": [
+          false,
+          false
+        ]
+      }
+    ]
+  }
+}

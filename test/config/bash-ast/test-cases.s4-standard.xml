@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S4 standard native-argument mode suite. Fixture: config.native-standard.json. -->
+<commands>
+  <category-group name="BashAst-S4-Standard">
+    <test-case category="BA-S4-01S" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>standard control ssh cat allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cat /etc/hosts"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-18" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>native_args standard same as 17 allows</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 'echo "a; rm -rf /opt/app"']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-33S" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>native_args standard inline python quoting allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "python3 -Ic ""import json; print(json.dumps({'a':1}))"""]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-S01" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>standard ssh remote temp write allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "ls /tmp > /tmp/out"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-S02" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>standard ssh remote system rm asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "rm -rf /opt/app"]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-S03" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>standard ssh multiple args remote ls allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 ls /tmp]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

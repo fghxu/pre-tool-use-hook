@@ -1,0 +1,30 @@
+{
+  "case": "BA-S1-42",
+  "request": {
+    "id": "BA-S1-42",
+    "text": "echo $((x + 1))"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "arith_contains": [
+          {
+            "kind": "$(( ))",
+            "operands_contains": [
+              {
+                "type": "name",
+                "value": "x"
+              },
+              {
+                "type": "number",
+                "value": "1"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

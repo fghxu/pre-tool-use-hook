@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S2 outer-shell resolution suite. Fixture: config.meta.json (legacy pinned; shell_resolution default table). -->
+<commands>
+  <category-group name="BashAst-S2">
+    <test-case category="BA-S2-01" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>linux ClaudeCode Bash -&gt; bash via table</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-02" expected="allow" host-os="macos" ide="Codex" outer-shell="auto">
+      <description>macos Codex Bash -&gt; bash via table</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-03" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>windows Copilot run_in_terminal -&gt; powershell via table</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-04" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>windows Copilot Bash -&gt; powershell via table</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-05" expected="allow" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>windows ClaudeCode PowerShell tool -&gt; powershell via table</description>
+      <tool-name>PowerShell</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-06" expected="allow" host-os="windows" ide="ClaudeCode" outer-shell="auto">
+      <description>windows ClaudeCode Bash -&gt; bash (Git Bash) via table</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-07" expected="allow" host-os="windows" ide="DSH" outer-shell="auto">
+      <description>windows DSH pwsh -&gt; powershell via table</description>
+      <tool-name>pwsh</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-08" expected="allow" host-os="windows" ide="DSH" outer-shell="auto">
+      <description>windows DSH bash -&gt; bash via table</description>
+      <tool-name>bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-09" expected="allow" host-os="windows" ide="Codex" outer-shell="auto">
+      <description>windows Codex Bash -&gt; powershell via table</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-10" expected="allow" host-os="windows" ide="NewAgent" outer-shell="auto">
+      <description>unlisted agent/tool -&gt; OS default powershell</description>
+      <tool-name>shell</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-11" expected="allow" host-os="windows" ide="auto" outer-shell="auto">
+      <description>windows ide=auto majority-vote -&gt; powershell os-default(ide-uncertain)</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-12" expected="allow" host-os="linux" ide="auto" outer-shell="auto">
+      <description>linux ide=auto majority-vote -&gt; bash os-default(ide-uncertain)</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-16" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>windows Copilot PowerShell -&gt; powershell table</description>
+      <tool-name>PowerShell</tool-name>
+      <copilot-command><![CDATA[Get-Date]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-17" expected="allow" host-os="macos" ide="Copilot" outer-shell="auto">
+      <description>macos Copilot run_in_terminal -&gt; bash table</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-18" expected="allow" host-os="linux" ide="Copilot" outer-shell="auto">
+      <description>linux Copilot run_in_terminal -&gt; bash table</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S2-20" expected="allow" host-os="macos" ide="NewAgent" outer-shell="auto">
+      <description>macos unlisted agent -&gt; OS default bash</description>
+      <tool-name>shell</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

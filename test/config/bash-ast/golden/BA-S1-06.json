@@ -1,0 +1,27 @@
+{
+  "case": "BA-S1-06",
+  "request": {
+    "id": "BA-S1-06",
+    "text": "echo 'x>y' > /etc/motd"
+  },
+  "expect": {
+    "ok": true,
+    "invocations": [
+      {
+        "head": "echo",
+        "argv": [
+          "echo",
+          "x>y"
+        ],
+        "redirects": [
+          {
+            "op": ">",
+            "target": "/etc/motd",
+            "kind": "write",
+            "target_static": true
+          }
+        ]
+      }
+    ]
+  }
+}

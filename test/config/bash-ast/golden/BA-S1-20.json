@@ -1,0 +1,21 @@
+{
+  "case": "BA-S1-20",
+  "request": {
+    "id": "BA-S1-20",
+    "text": "f() { rm -rf /x; }; f"
+  },
+  "expect": {
+    "ok": true,
+    "functions": [
+      "f"
+    ],
+    "invocations_contains": [
+      {
+        "head": "rm",
+        "context_contains": [
+          "function:f"
+        ]
+      }
+    ]
+  }
+}

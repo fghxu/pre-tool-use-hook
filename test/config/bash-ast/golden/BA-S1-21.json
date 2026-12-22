@@ -1,0 +1,15 @@
+{
+  "case": "BA-S1-21",
+  "request": {
+    "id": "BA-S1-21",
+    "text": "cat <<EOF\n`rm -rf /x`\nEOF"
+  },
+  "expect": {
+    "ok": false,
+    "errors_contains": [
+      {
+        "kind": "grammar_gap"
+      }
+    ]
+  }
+}

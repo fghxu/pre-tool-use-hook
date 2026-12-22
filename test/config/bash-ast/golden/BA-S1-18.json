@@ -1,0 +1,21 @@
+{
+  "case": "BA-S1-18",
+  "request": {
+    "id": "BA-S1-18",
+    "text": "> /etc/motd"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "bare_redirect",
+        "redirects_contains": [
+          {
+            "kind": "write",
+            "target": "/etc/motd"
+          }
+        ]
+      }
+    ]
+  }
+}

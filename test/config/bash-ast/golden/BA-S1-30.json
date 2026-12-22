@@ -1,0 +1,21 @@
+{
+  "case": "BA-S1-30",
+  "request": {
+    "id": "BA-S1-30",
+    "text": "case x in a) ;; esac > /etc/motd"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "bare_redirect",
+        "redirects_contains": [
+          {
+            "kind": "write",
+            "target": "/etc/motd"
+          }
+        ]
+      }
+    ]
+  }
+}

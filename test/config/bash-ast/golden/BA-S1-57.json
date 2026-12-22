@@ -1,0 +1,21 @@
+{
+  "case": "BA-S1-57",
+  "request": {
+    "id": "BA-S1-57",
+    "text": "echo x > /dev/null"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "redirects_contains": [
+          {
+            "target": "/dev/null",
+            "kind": "write"
+          }
+        ]
+      }
+    ]
+  }
+}

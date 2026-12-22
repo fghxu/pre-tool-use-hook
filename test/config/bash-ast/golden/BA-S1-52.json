@@ -1,0 +1,23 @@
+{
+  "case": "BA-S1-52",
+  "request": {
+    "id": "BA-S1-52",
+    "text": "echo \"${CDPATH:=/}\""
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "echo",
+        "assignments_contains": [
+          {
+            "name": "CDPATH",
+            "value": "/",
+            "static": true,
+            "via": "default_expansion"
+          }
+        ]
+      }
+    ]
+  }
+}

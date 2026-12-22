@@ -1,0 +1,22 @@
+{
+  "case": "BA-S1-50",
+  "request": {
+    "id": "BA-S1-50",
+    "text": "[[ -v HOME ]]"
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "kind": "test",
+        "test_names_contains": [
+          {
+            "op": "-v",
+            "value": "HOME",
+            "static": true
+          }
+        ]
+      }
+    ]
+  }
+}

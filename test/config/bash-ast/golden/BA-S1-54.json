@@ -1,0 +1,15 @@
+{
+  "case": "BA-S1-54",
+  "request": {
+    "id": "BA-S1-54",
+    "text": "echo \"${u:-'$(rm -rf /x)'}\""
+  },
+  "expect": {
+    "ok": false,
+    "errors_contains": [
+      {
+        "kind": "grammar_gap"
+      }
+    ]
+  }
+}

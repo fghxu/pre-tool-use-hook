@@ -1,0 +1,15 @@
+{
+  "case": "BA-S1-60",
+  "request": {
+    "id": "BA-S1-60",
+    "text": "echo \"`rm -rf /x`\""
+  },
+  "expect": {
+    "ok": true,
+    "invocations_contains": [
+      {
+        "head": "rm"
+      }
+    ]
+  }
+}
