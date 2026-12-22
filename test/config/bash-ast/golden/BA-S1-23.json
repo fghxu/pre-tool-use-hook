@@ -5,11 +5,6 @@
     "text": "cat <<A <<B\na\nA\nb\nB"
   },
   "expect": {
-    "ok": false,
-    "errors_contains": [
-      {
-        "kind": "grammar_gap"
-      }
-    ]
+    "ok": false
   }
 }

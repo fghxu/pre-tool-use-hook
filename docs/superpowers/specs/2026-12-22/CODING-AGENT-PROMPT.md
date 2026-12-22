@@ -1,7 +1,7 @@
 # Coding Agent Prompt - Overnight Bash AST Implementation
 
-You are an autonomous coding agent working overnight in `C:\git\cc\pretoolhook`
-on branch `linux_ast`. Implement the approved bash AST design and make the
+You are an autonomous coding agent working overnight in the current repository
+checkout (run from the repo root; this branch is `linux_ast`). Implement the approved bash AST design and make the
 committed RED TDD suite green, slice by slice. Do not re-design, do not ask
 questions, and do not stop early. Record progress in `reporting.md` every hour
 (see "Hourly reporting" below).
@@ -51,11 +51,14 @@ The test suite was written in advance as the implementation contract:
 - `test/config/bash-ast/test-cases.s6.xml` - S6 write_path and command rules.
 - `test/config/bash-ast/test_bash_ast.py` + `golden/BA-S1-*.json` - Python
   sidecar contract tests (projection schema documented at the top of the file:
-  `*_contains`, `*_not_contains`, `*_count`, and arithmetic operands as
-  `{type, value}`).
+`*_contains`, `*_not_contains`, `*_count`, arithmetic operands as
+`{type, value}`, and `redirects[].fd` as an integer or null - never a string).
 - `test/config/bash-ast/argv-golden/BA-S4-G01..G06.json` - real native argument
   lists captured from powershell.exe 5.1 (legacy) and pwsh 7 (standard) by
   `Capture-NativeArgv.ps1`. `Get-NativeArgv` must reproduce these lists exactly.
+  Note: these lists are the arguments AFTER the command head (`ssh`/`docker`),
+  i.e. `Get-NativeArgv.Argv` corresponds to `CommandElements[1..]` and does not
+  include the head word.
 - `test/config/bash-ast/scripts/*.sh` - S5 fixture scripts. Run S5 XML with
   `-Cwd test/config/bash-ast`.
 
@@ -123,8 +126,9 @@ never silently skip Python cases. Do not print or store secrets.
   warning when falling back to repo-root config. Add the pinned `bash_ast`
   block (`classifier: legacy`, `log_both: false`, plus `_comment_bash_ast`) at
   top level of every existing `config*.json` in the S0.6 rule (all suites
-  except `bash-ast`, `workspace-roots`, `approval-interface-probe`; 87 files
-  exist today). Update `test/config/live/Sync-Fixtures.ps1` to keep the pin.
+  except `bash-ast`, `workspace-roots`, `approval-interface-probe`; discover
+  the list dynamically - this checkout has 87 files, another checkout may have
+  more). Update `test/config/live/Sync-Fixtures.ps1` to keep the pin.
   Register the bash-ast suite ONCE in `src/Run-AllTests.ps1`.
 - **S1** - `src/bash_ast.py` (newline-delimited JSON sidecar, protocol 1,
   `{"op":"hello"}`, parse request/answer, all section 8.2 field rules,
@@ -177,7 +181,7 @@ never silently skip Python cases. Do not print or store secrets.
 ## Hourly reporting (MANDATORY)
 
 While working, check the wall clock (`Get-Date`) between tool calls. At least
-once every 60 minutes, append a new section to `C:\git\cc\pretoolhook\reporting.md`
+once every 60 minutes, append a new section to `reporting.md` at the repo root
 using this exact shape:
 
 ```
@@ -195,7 +199,8 @@ Keep working without waiting for user input between hourly entries.
 
 ## Rules that must hold
 
-- Work only in `C:\git\cc\pretoolhook`; use Windows paths with backslashes.
+- Work only in the current repository checkout; use Windows paths with
+  backslashes when on Windows.
 - Do not modify unrelated untracked files (`.grill/`, `temp/`, `test.ps1`,
   `config.local*` backups). Do not touch `config.local.json`.
 - Keep every `.ps1` file pure ASCII (powershell.exe 5.1 misreads Unicode

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S3 request budget limit suite. Fixture: config.max-requests-1.json. -->
+<commands>
+  <category-group name="BashAst-S3-Limits">
+    <test-case category="BA-S3-LE01" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>nested bash -c exceeds max_requests_per_call=1 asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash -c 'ls /tmp']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-LE02" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>ssh remote reparse exceeds max_requests_per_call=1 asks</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ssh web1 "ls /tmp"]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

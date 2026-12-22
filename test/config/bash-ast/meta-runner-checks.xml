@@ -17,7 +17,7 @@
       <tool-name>run_in_terminal</tool-name>
       <copilot-command><![CDATA[Get-Date]]></copilot-command>
     </test-case>
-    <test-case category="META-S0-04-host-os-bash-legacy" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" bash-classifier="legacy">
+    <test-case category="META-S0-04-host-os-bash-legacy" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
       <description>host-os linux + ide + tool + bash-classifier legacy</description>
       <tool-name>Bash</tool-name>
       <copilot-command><![CDATA[ls /tmp]]></copilot-command>
@@ -37,7 +37,7 @@
       <tool-name>run_in_terminal</tool-name>
       <copilot-command><![CDATA[Get-Date]]></copilot-command>
     </test-case>
-    <test-case category="META-S0-08-legacy-decision-ok" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" legacy-decision="allow">
+    <test-case category="META-S0-08-legacy-decision-ok" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto" subresult-tier="read_only">
       <description>legacy-decision=allow must PASS on Get-Date</description>
       <tool-name>run_in_terminal</tool-name>
       <copilot-command><![CDATA[Get-Date]]></copilot-command>

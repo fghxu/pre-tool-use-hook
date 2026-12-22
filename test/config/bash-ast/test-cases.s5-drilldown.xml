@@ -61,7 +61,7 @@ EOF]]></copilot-command>
       <tool-name>Bash</tool-name>
       <copilot-command><![CDATA[bash --rcfile ./scripts/bad.sh -ic 'echo safe']]></copilot-command>
     </test-case>
-    <test-case category="BA-S5-14" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-not-contains="recursive script invocation">
+    <test-case category="BA-S5-14" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" reason-not-contains="recursive script invocation" legacy-decision="allow">
       <description>drilldown safe script no false recursive mention</description>
       <tool-name>Bash</tool-name>
       <copilot-command><![CDATA[bash ./scripts/safe.sh]]></copilot-command>
@@ -157,6 +157,11 @@ EOF]]></copilot-command>
       <description>Get-Content recursive loop script asks</description>
       <tool-name>run_in_terminal</tool-name>
       <copilot-command><![CDATA[Get-Content ./scripts/loop-a.sh | bash -s]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S5-14L" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" bash-classifier="legacy" reason-not-contains="recursive script invocation" ast-decision="allow">
+      <description>legacy pass of drilldown safe script no false recursive mention</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[bash ./scripts/safe.sh]]></copilot-command>
     </test-case>
   </category-group>
 </commands>

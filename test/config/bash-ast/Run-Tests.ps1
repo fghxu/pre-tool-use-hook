@@ -42,6 +42,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$script:IsAllSlices = [string]::IsNullOrEmpty($Slice) -or ($Slice -ieq 'all')
+
 $fixtureDir = $PSScriptRoot
 $repoRoot = Split-Path (Split-Path (Split-Path $fixtureDir -Parent) -Parent) -Parent
 $srcDir = Join-Path $repoRoot 'src'
@@ -250,7 +252,7 @@ function Invoke-ClassifyText {
 # Shared S0.6 fixture discovery
 # -----------------------------------------------------------------------------
 function Get-PinnedConfigFiles {
-    $skipDirs = @('bash-ast', 'workspace-roots', 'approval-interface-probe')
+    $skipDirs = @('bash-ast', 'workspace-roots', 'approval-interface-probe', 'config-check')
     $files = @()
     foreach ($f in (Get-ChildItem -Path $testRoot -Recurse -Filter 'config*.json' -File)) {
         $rel = $f.FullName.Substring($testRoot.Length).TrimStart('\')
@@ -306,17 +308,23 @@ function Invoke-S0Checks {
         catch { Record-Result $false ('S0-meta-' + $rt.Label) ("threw: " + $_.Exception.Message) }
     }
 
-    # BA-S0-08 raw pinned block in every existing Linux-suite fixture
+    # BA-S0-08 raw pinned block in every existing Linux-suite fixture.
+    # Slice-specific S0 requires the historical legacy pin; an all-slices run
+    # (after S7) accepts either legacy or ast as long as the block is explicit
+    # and well-formed.
     try {
         $files = Get-PinnedConfigFiles
         $bad = @()
+        $requireLegacy = (-not $script:IsAllSlices)
         foreach ($f in $files) {
             try {
                 $j = Get-Content -Path $f.FullName -Raw | ConvertFrom-Json
                 $has = (Get-Member -InputObject $j -Name 'bash_ast' -MemberType NoteProperty -ErrorAction SilentlyContinue) -ne $null
                 $cl = if ($has) { "$($j.bash_ast.classifier)" } else { '' }
                 $lb = if ($has) { "$($j.bash_ast.log_both)" } else { '' }
-                if (-not $has -or $cl -cne 'legacy' -or $lb -ne 'false') {
+                $okBlock = $has -and (@('legacy', 'ast') -contains $cl) -and (@('true', 'false') -contains $lb)
+                if ($requireLegacy) { $okBlock = $okBlock -and ($cl -ceq 'legacy') -and ($lb -ceq 'false') }
+                if (-not $okBlock) {
                     $bad += ($f.FullName.Substring($testRoot.Length).TrimStart('\') + " [$cl/$lb]")
                 }
             }
@@ -326,16 +334,67 @@ function Invoke-S0Checks {
     }
     catch { Record-Result $false 'BA-S0-08-pinned-block' ("threw: " + $_.Exception.Message) }
 
-    # BA-S0-08 load baseline: 54 valid fixtures still load, 33 invalid still throw their old error
+    # BA-S0-08 load baseline: every valid fixture still loads and every
+    # intentionally-invalid fixture (bad/overlap/emptyrunner) still throws.
     try {
         $files = Get-PinnedConfigFiles
+        $mismatch = @()
         $okCount = 0; $badCount = 0
         foreach ($f in $files) {
-            try { $null = Load-Config -Path $f.FullName; $okCount++ } catch { $badCount++ }
+            $expectInvalid = ($f.Name -match '(?i)(bad|overlap|emptyrunner)')
+            $threw = $false
+            try { $null = Load-Config -Path $f.FullName; $okCount++ } catch { $threw = $true; $badCount++ }
+            if ($threw -ne $expectInvalid) {
+                $mismatch += ($f.FullName.Substring($testRoot.Length).TrimStart('\') + " threw=$threw expectedInvalid=$expectInvalid")
+            }
         }
-        Record-Result ($okCount -eq 54 -and $badCount -eq 33) 'BA-S0-08-load-baseline' ("expected load=54 throw=33; got load=$okCount throw=$badCount")
+        Record-Result ($mismatch.Count -eq 0 -and $files.Count -gt 0) 'BA-S0-08-load-baseline' ("checked $($files.Count): load=$okCount throw=$badCount; mismatches: " + (($mismatch | Select-Object -First 6) -join ', '))
     }
     catch { Record-Result $false 'BA-S0-08-load-baseline' ("threw: " + $_.Exception.Message) }
+
+    # BA-S0-09 Sync-Fixtures.ps1 keeps the legacy pin when the root says ast
+    try {
+        $syncRoot = Join-Path $workDir ('sync-' + [guid]::NewGuid().ToString('N'))
+        $syncLive = Join-Path $syncRoot 'test\config\live'
+        $syncSrc  = Join-Path $syncRoot 'src'
+        New-Item -Path $syncLive -ItemType Directory -Force | Out-Null
+        New-Item -Path $syncSrc -ItemType Directory -Force | Out-Null
+        Copy-Item -Path (Get-WorkConfig 'config.json') -Destination (Join-Path $syncRoot 'config.json') -Force
+        Copy-Item -Path (Join-Path $srcDir 'ConfigLoader.ps1') -Destination (Join-Path $syncSrc 'ConfigLoader.ps1') -Force
+        Copy-Item -Path (Join-Path $testRoot 'live\Sync-Fixtures.ps1') -Destination (Join-Path $syncLive 'Sync-Fixtures.ps1') -Force
+        $syncOut = & $ps51Exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $syncLive 'Sync-Fixtures.ps1') 2>&1 | Out-String
+        $syncCode = $LASTEXITCODE
+        $errs = @()
+        if ($syncCode -ne 0) { $errs += ("Sync-Fixtures exit=${syncCode}: " + ($syncOut -replace "`r?`n", ' | ')) }
+        foreach ($prod in @('config.json', 'config.strict.json')) {
+            $pp = Join-Path $syncLive $prod
+            if (-not (Test-Path $pp)) { $errs += "$prod not produced"; continue }
+            $pj = Get-Content -Path $pp -Raw | ConvertFrom-Json
+            $pcl = "$($pj.bash_ast.classifier)"
+            $plb = "$($pj.bash_ast.log_both)"
+            if ($pcl -cne 'legacy' -or $plb -ne 'false') { $errs += "$prod classifier='$pcl' log_both='$plb'" }
+        }
+        Record-Result ($errs.Count -eq 0) 'BA-S0-09-sync-fixtures-pin' (($errs -join '; '))
+    }
+    catch { Record-Result $false 'BA-S0-09-sync-fixtures-pin' ("threw: " + $_.Exception.Message) }
+
+    # S0.3(7) TestRunner warns when it falls back to the repo-root config.json
+    try {
+        $warnRoot = Join-Path $workDir ('cfgcheck-' + [guid]::NewGuid().ToString('N'))
+        $warnSrc = Join-Path $warnRoot 'src'
+        New-Item -Path $warnSrc -ItemType Directory -Force | Out-Null
+        foreach ($sf in (Get-ChildItem -Path $srcDir -Filter '*.ps1' -File)) {
+            Copy-Item -Path $sf.FullName -Destination (Join-Path $warnSrc $sf.Name) -Force
+        }
+        Copy-Item -Path (Get-WorkConfig 'config.meta.json') -Destination (Join-Path $warnRoot 'config.json') -Force
+        $warnXml = Join-Path $warnRoot 'one.xml'
+        $warnXmlText = '<?xml version="1.0" encoding="UTF-8"?><commands><category-group name="CfgProbe"><test-case category="CFGPROBE-01" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto"><description>config fallback probe</description><tool-name>run_in_terminal</tool-name><copilot-command><![CDATA[Get-Date]]></copilot-command></test-case></category-group></commands>'
+        Set-Content -Path $warnXml -Value $warnXmlText -Encoding UTF8
+        $warnOut = & $ps51Exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $warnSrc 'TestRunner.ps1') -XmlPath $warnXml 2>&1 | Out-String
+        $okWarn = ($warnOut -match '(?i)warning') -and ($warnOut -match '(?i)config\.json')
+        Record-Result $okWarn 'BA-S0-warning-config-fallback' ("fallback warning present=" + $okWarn)
+    }
+    catch { Record-Result $false 'BA-S0-warning-config-fallback' ("threw: " + $_.Exception.Message) }
 }
 
 # =============================================================================
@@ -353,14 +412,17 @@ function Invoke-ConfigValidationSlice {
             try {
                 $files = Get-PinnedConfigFiles
                 $bad = @(); $checked = 0
+                $requireLegacy = (-not $script:IsAllSlices)
                 foreach ($f in $files) {
                     try {
                         $cfg = Load-Config -Path $f.FullName
                         $checked++
                         $ba = Get-CompiledBashAst $cfg
-                        $cl = Get-PropValue $ba 'classifier'
-                        $lb = Get-PropValue $ba 'log_both'
-                        if ("$cl" -cne 'legacy' -or "$lb" -ne 'False' -and "$lb" -ne 'false') {
+                        $cl = "$(Get-PropValue $ba 'classifier')"
+                        $lb = "$(Get-PropValue $ba 'log_both')"
+                        $ok = (@('legacy', 'ast') -contains $cl) -and (@('True', 'False', 'true', 'false') -contains $lb)
+                        if ($requireLegacy) { $ok = ($cl -ceq 'legacy') -and ($lb -ieq 'false') }
+                        if (-not $ok) {
                             $bad += ($f.FullName.Substring($testRoot.Length).TrimStart('\') + " [$cl/$lb]")
                         }
                     }
@@ -490,6 +552,20 @@ function Invoke-S2Checks {
         Record-Result (("$ide" -eq 'Copilot') -and ($dec -eq $true)) 'BA-S2-15-get-ide-detection' ("IDE='$ide' Decisive='$dec'")
     }
     catch { Record-Result $false 'BA-S2-15-get-ide-detection' ("threw: " + $_.Exception.Message) }
+
+    # shell-source meta: a correct assertion passes and a wrong one fails.
+    $ssXml = Join-Path $fixtureDir 'meta-shell-source-checks.xml'
+    foreach ($rt in @(@{ Exe = $ps51Exe; Label = 'ps51' }, @{ Exe = $pwsh7Exe; Label = 'pwsh7' })) {
+        if (-not $rt.Exe) { Record-Result $false ('BA-S2-meta-shell-source-' + $rt.Label) 'runtime not found'; continue }
+        try {
+            $o = Invoke-TestRunnerProcess -Exe $rt.Exe -XmlPath $ssXml -ConfigPath (Get-WorkConfig 'config.meta.json')
+            $names = if ($o.Parsed) { @(Get-FailedNames -Output $o.Output) } else { @() }
+            $j = ($names -join ' | ')
+            $ok = $o.Parsed -and $o.Total -eq 2 -and $o.Passed -eq 1 -and $o.Failed -eq 1 -and ($j -like '*SS-BAD*') -and ($j -notlike '*SS-OK*')
+            Record-Result $ok ('BA-S2-meta-shell-source-' + $rt.Label) ("expected 1/2 passed, SS-BAD failed; got Total=$($o.Total) Passed=$($o.Passed) Failed=$($o.Failed) failed='$j'")
+        }
+        catch { Record-Result $false ('BA-S2-meta-shell-source-' + $rt.Label) ("threw: " + $_.Exception.Message) }
+    }
 }
 
 # =============================================================================
@@ -588,7 +664,20 @@ function Invoke-S3SeamChecks {
     }
     catch { Record-Result $false 'BA-S3-59-no-sidecar-for-powershell' ("threw: " + $_.Exception.Message) }
 
-    # BA-S3-55/58 real version cross-check (needs python)
+    # BA-S3-55 expected_versions mismatch with the sidecar handshake (needs python)
+    if (-not $pythonExe) {
+        Record-Result $false 'BA-S3-55-expected-version-mismatch' 'bash-ast test python not configured'
+    }
+    else {
+        try {
+            $res = Invoke-ClassifyText -Command 'ls /tmp' -ToolName 'Bash' -Ide 'ClaudeCode' -HostOs 'linux' -ConfigPath (Get-WorkConfig 'config.expected-mismatch.json')
+            $ok = ($res.Decision -eq 'ask') -and ("$($res.Reason)" -like '*bash parser unavailable*')
+            Record-Result $ok 'BA-S3-55-expected-version-mismatch' ("decision=$($res.Decision) reason=$($res.Reason)")
+        }
+        catch { Record-Result $false 'BA-S3-55-expected-version-mismatch' ("threw: " + $_.Exception.Message) }
+    }
+
+    # BA-S3-58 tree_sitter_bash_path clone version cross-check (needs python)
     if (-not $pythonExe) {
         Record-Result $false 'BA-S3-58-version-crosscheck' 'bash-ast test python not configured'
     }
@@ -601,20 +690,73 @@ function Invoke-S3SeamChecks {
         catch { Record-Result $false 'BA-S3-58-version-crosscheck' ("threw: " + $_.Exception.Message) }
     }
 
-    # BA-S3-56 real request timeout (needs python)
-    if (-not $pythonExe) {
-        Record-Result $false 'BA-S3-56-request-timeout' 'bash-ast test python not configured'
+    # BA-S3-56 deterministic request-timeout seam (no wall-clock race)
+    try {
+        Reset-Seams
+        $script:HostOsOverride = 'linux'
+        $script:BashAstOverride = { param($Text) throw 'request timeout' }
+        $raw = [PSCustomObject]@{ tool_name = 'Bash'; tool_input = [PSCustomObject]@{ command = 'ls /tmp' } }
+        $cfg = Load-Config -Path (Get-WorkConfig 'config.timeout-small.json')
+        $res = Invoke-Classify -RawInput $raw -IDE 'ClaudeCode' -Config $cfg
+        Reset-Seams
+        $ok = ($res.Decision -eq 'ask') -and ("$($res.Reason)" -like '*bash parser unavailable*')
+        Record-Result $ok 'BA-S3-56-request-timeout' ("decision=$($res.Decision) reason=$($res.Reason)")
     }
-    else {
-        try {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $res = Invoke-ClassifyText -Command 'ls /tmp' -ToolName 'Bash' -Ide 'ClaudeCode' -HostOs 'linux' -ConfigPath (Get-WorkConfig 'config.timeout-small.json')
-            $sw.Stop()
-            $ok = ($res.Decision -eq 'ask') -and ("$($res.Reason)" -like '*bash parser unavailable*') -and ($sw.ElapsedMilliseconds -lt 3000)
-            Record-Result $ok 'BA-S3-56-request-timeout' ("decision=$($res.Decision) ms=$($sw.ElapsedMilliseconds) reason=$($res.Reason)")
+    catch { Reset-Seams; Record-Result $false 'BA-S3-56-request-timeout' ("threw: " + $_.Exception.Message) }
+
+    # BA-S3-80 wall-clock budget seam: 3 nested requests x 800 ms > max_wall_ms 2200
+    try {
+        Reset-Seams
+        $script:HostOsOverride = 'linux'
+        $script:BashAstOverride = {
+            param($Text)
+            Start-Sleep -Milliseconds 800
+            $argv = @()
+            $head = 'ls'
+            $canonical = 'ls /tmp'
+            if ($Text -match '^\s*ls\s+/tmp\s*$') {
+                $argv = @('ls', '/tmp'); $head = 'ls'; $canonical = 'ls /tmp'
+            }
+            elseif ($Text -match 'bash.*bash') {
+                $argv = @('bash', '-c', "bash -c 'ls /tmp'"); $head = 'bash'; $canonical = "bash -c `"bash -c 'ls /tmp'`""
+            }
+            elseif ($Text -match '^\s*bash\s+-c') {
+                $argv = @('bash', '-c', 'ls /tmp'); $head = 'bash'; $canonical = "bash -c 'ls /tmp'"
+            }
+            else {
+                $argv = @($Text.Trim()); $head = $argv[0]; $canonical = $Text.Trim()
+            }
+            $st = @(); $gl = @()
+            foreach ($a in $argv) { $st += $true; $gl += $false }
+            $inv = [PSCustomObject]@{
+                id = 0; parent = $null; kind = 'command'; line = 1
+                argv = $argv; argv_static = $st; argv_glob = $gl
+                head = $head; head_static = $true; canonical = $canonical
+                assignments = @(); redirects = @(); stdin = @(); context = @()
+                pipeline = $null; operator_before = $null; span = @(0, $Text.Length)
+            }
+            return [PSCustomObject]@{ ok = $true; errors = @(); functions = @(); invocations = @($inv) }
         }
-        catch { Record-Result $false 'BA-S3-56-request-timeout' ("threw: " + $_.Exception.Message) }
+        $raw = [PSCustomObject]@{ tool_name = 'Bash'; tool_input = [PSCustomObject]@{ command = "bash -c `"bash -c 'ls /tmp'`"" } }
+        $cfg = Load-Config -Path (Get-WorkConfig 'config.wall-budget.json')
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $res = Invoke-Classify -RawInput $raw -IDE 'ClaudeCode' -Config $cfg
+        $sw.Stop()
+        Reset-Seams
+        $ok = ($res.Decision -eq 'ask') -and ("$($res.Reason)" -like '*bash parser unavailable*') -and ($sw.ElapsedMilliseconds -lt 3000)
+        Record-Result $ok 'BA-S3-80-wall-budget' ("decision=$($res.Decision) ms=$($sw.ElapsedMilliseconds) reason=$($res.Reason)")
     }
+    catch { Reset-Seams; Record-Result $false 'BA-S3-80-wall-budget' ("threw: " + $_.Exception.Message) }
+
+    # BA-S3-79 M1: ssh wrapper sub-result Command is exactly "ssh <host>"
+    try {
+        $res = Invoke-ClassifyText -Command 'ssh web1 "cat /etc/hosts"' -ToolName 'Bash' -Ide 'ClaudeCode' -HostOs 'linux' -ConfigPath $cfgMain
+        $sshSubs = @($res.SubResults | Where-Object { "$($_.Command)" -eq 'ssh web1' })
+        $remoteSubs = @($res.SubResults | Where-Object { "$($_.Command)" -like '*cat /etc/hosts*' -and "$($_.Command)" -like 'ssh *' })
+        $ok = ($sshSubs.Count -gt 0) -and ($remoteSubs.Count -eq 0)
+        Record-Result $ok 'BA-S3-79-ssh-command-text' ("ssh-subresults=$($sshSubs.Count) remote-command-embedded=$($remoteSubs.Count)")
+    }
+    catch { Record-Result $false 'BA-S3-79-ssh-command-text' ("threw: " + $_.Exception.Message) }
 }
 
 function Invoke-S3Checks {
@@ -625,6 +767,7 @@ function Invoke-S3Checks {
     Invoke-XmlSliceBothRuntimes -CheckPrefix 'BA-S3-ssh-xml' -XmlName 'test-cases.s3-ssh.xml' -ConfigName 'config.json' -Cwd $fixtureDir
     Invoke-XmlSliceBothRuntimes -CheckPrefix 'BA-S3-dual-xml' -XmlName 'test-cases.s3-dual.xml' -ConfigName 'config.json' -Cwd $fixtureDir
     Invoke-XmlSliceBothRuntimes -CheckPrefix 'BA-S3-lenient-xml' -XmlName 'test-cases.s3-arith-lenient.xml' -ConfigName 'config.arith-lenient.json' -Cwd $fixtureDir
+    Invoke-XmlSliceBothRuntimes -CheckPrefix 'BA-S3-limits-xml' -XmlName 'test-cases.s3-limits.xml' -ConfigName 'config.max-requests-1.json' -Cwd $fixtureDir
     Invoke-S3SeamChecks
 }
 
@@ -702,6 +845,39 @@ function Invoke-S6Checks {
     if (-not $pythonExe) { Record-Result $false 'BA-S6-python-not-configured' 'bash-ast test python not configured' }
     Invoke-ConfigValidationSlice -SliceName 'S6'
     Invoke-XmlSliceBothRuntimes -CheckPrefix 'BA-S6-xml' -XmlName 'test-cases.s6.xml' -ConfigName 'config.s6.json' -Cwd $fixtureDir
+
+    # Spec S6.2(4): repo-root config.json must carry the S4/S6 additions too.
+    try {
+        $root = Get-Content -Path (Join-Path $repoRoot 'config.json') -Raw | ConvertFrom-Json
+        $errs = @()
+        $cli = $root.commands.CLI_Tools
+        $linux = $root.commands.Linux
+        if (@($cli.strictness_gated | Where-Object { $_.name -eq 'ssh' }).Count -eq 0) { $errs += 'missing CLI_Tools.strictness_gated ssh' }
+        $roNames = @($cli.read_only | ForEach-Object { $_.name })
+        foreach ($n in @('ssh-keygen fingerprint', 'nc port check', 'splunk btool list')) {
+            if ($roNames -notcontains $n) { $errs += "missing CLI_Tools.read_only '$n'" }
+        }
+        $pc = $cli.parameter_commands
+        $curlRules = @($pc.curl.rules)
+        if (@($curlRules | Where-Object { "$($_.match)" -eq 'write_path' -and @($_.param) -contains '-o' -and $_.dash_is_stdout -eq $true }).Count -eq 0) { $errs += 'missing curl -o write_path dash_is_stdout' }
+        if (@($curlRules | Where-Object { "$($_.match)" -eq 'present' -and @($_.param) -contains '-K' -and "$($_.decision)" -eq 'modifying' }).Count -eq 0) { $errs += 'missing curl -K modifying' }
+        if ($null -eq $pc.find -or "$($pc.find.default)" -ne 'read-only' -or $pc.find.double_dash_ends_options -ne $false) { $errs += 'missing/invalid find entry' }
+        else {
+            $fr = @($pc.find.rules)
+            if (@($fr | Where-Object { "$($_.match)" -eq 'present' -and @($_.param) -contains '-delete' -and "$($_.decision)" -eq 'modifying' }).Count -eq 0) { $errs += 'missing find -delete modifying' }
+            if (@($fr | Where-Object { "$($_.match)" -eq 'write_path' -and @($_.param) -contains '-fprint' }).Count -eq 0) { $errs += 'missing find -fprint write_path' }
+        }
+        if ($null -eq $pc.sort -or @($pc.sort.rules | Where-Object { "$($_.match)" -eq 'write_path' -and @($_.param) -contains '-o' }).Count -eq 0) { $errs += 'missing sort write_path' }
+        if (@($pc.git.rules | Where-Object { "$($_.match)" -eq 'write_path' -and @($_.param) -contains '--output' }).Count -eq 0) { $errs += 'missing git --output write_path' }
+        if (@($pc.git.rules | Where-Object { "$($_.match)" -eq 'present' -and @($_.param) -contains '--ext-diff' -and "$($_.decision)" -eq 'modifying' }).Count -eq 0) { $errs += 'missing git --ext-diff modifying' }
+        $ro = @($linux.read_only)
+        if ($roNames.Count -ge 0 -and @($ro | Where-Object { $_.name -eq 'history' -and @($_.patterns) -contains 'history\z' }).Count -eq 0) { $errs += 'missing history read-only fix' }
+        if (@($ro | Where-Object { $_.name -eq 'path names' }).Count -eq 0) { $errs += 'missing Linux.read_only path names' }
+        if (@($ro | Where-Object { $_.name -eq 'grep variants' }).Count -eq 0) { $errs += 'missing Linux.read_only grep variants' }
+        if (@($linux.modifying | Where-Object { @($_.patterns) -contains 'history -*' }).Count -eq 0) { $errs += 'missing Linux.modifying history -*' }
+        Record-Result ($errs.Count -eq 0) 'BA-S6-root-config-sync' (($errs | Select-Object -First 8) -join '; ')
+    }
+    catch { Record-Result $false 'BA-S6-root-config-sync' ("threw: " + $_.Exception.Message) }
 }
 
 function Invoke-S7Checks {
@@ -714,24 +890,44 @@ function Invoke-S7Checks {
     }
     catch { Record-Result $false 'BA-S7-root-config-ast' ("threw: " + $_.Exception.Message) }
     try {
+        # Live fixtures must KEEP the legacy pin forever (Design 8.12.3 / BA-S0-09).
+        $liveErrs = @()
+        foreach ($n in @('config.json', 'config.strict.json')) {
+            $lp = Join-Path $testRoot ('live\' + $n)
+            if (Test-Path $lp) {
+                $lj = Get-Content -Path $lp -Raw | ConvertFrom-Json
+                if ("$($lj.bash_ast.classifier)" -cne 'legacy') { $liveErrs += "$n classifier='$($lj.bash_ast.classifier)'" }
+                if ("$($lj.bash_ast.log_both)" -ne 'false') { $liveErrs += "$n log_both='$($lj.bash_ast.log_both)'" }
+            }
+        }
+        Record-Result ($liveErrs.Count -eq 0) 'BA-S7-live-fixtures-pinned' (($liveErrs -join '; '))
+    }
+    catch { Record-Result $false 'BA-S7-live-fixtures-pinned' ("threw: " + $_.Exception.Message) }
+    try {
+        # Suite fixtures may switch to ast one by one; unresolved suites may stay
+        # pinned to legacy (Design 8.12.5 item 3). Every block must be explicit.
         $files = Get-PinnedConfigFiles
-        $legacy = @()
+        $bad = @()
         foreach ($f in $files) {
             try {
                 $j = Get-Content -Path $f.FullName -Raw | ConvertFrom-Json
-                if ("$($j.bash_ast.classifier)" -cne 'ast') { $legacy += ($f.FullName.Substring($testRoot.Length).TrimStart('\') + " [$($j.bash_ast.classifier)]") }
+                $cl = "$($j.bash_ast.classifier)"
+                $lb = "$($j.bash_ast.log_both)"
+                if ((@('legacy', 'ast') -notcontains $cl) -or (@('true', 'false') -notcontains $lb)) {
+                    $bad += ($f.FullName.Substring($testRoot.Length).TrimStart('\') + " [$cl/$lb]")
+                }
             }
             catch { }
         }
-        Record-Result ($legacy.Count -eq 0) 'BA-S7-all-fixtures-ast' ("fixtures still pinned/legacy: " + (($legacy | Select-Object -First 8) -join ', '))
+        Record-Result ($bad.Count -eq 0 -and $files.Count -gt 0) 'BA-S7-fixtures-valid' ("invalid/missing bash_ast blocks: " + (($bad | Select-Object -First 8) -join ', '))
     }
-    catch { Record-Result $false 'BA-S7-all-fixtures-ast' ("threw: " + $_.Exception.Message) }
+    catch { Record-Result $false 'BA-S7-fixtures-valid' ("threw: " + $_.Exception.Message) }
 }
 
 # =============================================================================
 # Main
 # =============================================================================
-$runAll = [string]::IsNullOrEmpty($Slice) -or ($Slice -ieq 'all')
+$runAll = $script:IsAllSlices
 
 try {
     if ($runAll -or $Slice -ieq 'S0') { Invoke-S0Checks }

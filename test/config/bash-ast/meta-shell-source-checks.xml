@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S2 meta checks for the shell-source assertion. Expected per runtime: Total=2 Passed=1 Failed=1 (SS-BAD fails). Fixture: config.meta.json. -->
+<commands>
+  <category-group name="BashAst-S2-Meta">
+    <test-case category="SS-OK" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" shell-source="table">
+      <description>correct shell-source assertion passes</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+    <test-case category="SS-BAD" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto" shell-source="os-default">
+      <description>wrong shell-source assertion must fail</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[ls /tmp]]></copilot-command>
+    </test-case>
+  </category-group>
+</commands>

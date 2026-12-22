@@ -47,5 +47,30 @@
       <tool-name>Bash</tool-name>
       <copilot-command><![CDATA[x='a[$(rm -rf /opt/app)]'; echo "${!x}"]]></copilot-command>
     </test-case>
+    <test-case category="BA-S3-L03" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>lenient still asks SRANDOM assignment</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[SRANDOM='a[$(rm -rf /opt/app)]']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-L04" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>lenient still asks OPTIND assignment</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[OPTIND='a[$(rm -rf /opt/app)]']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-L05" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>lenient still asks HISTCMD assignment</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[HISTCMD='a[$(rm -rf /opt/app)]']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-L06" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>lenient still asks declare -i value</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[declare -i x='a[$(rm -rf /opt/app)]']]></copilot-command>
+    </test-case>
+    <test-case category="BA-S3-L07" expected="ask" host-os="linux" ide="ClaudeCode" outer-shell="auto">
+      <description>lenient still asks typeset -i value</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[typeset -i x='a[$(rm -rf /opt/app)]']]></copilot-command>
+    </test-case>
   </category-group>
 </commands>

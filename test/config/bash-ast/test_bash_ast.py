@@ -29,6 +29,9 @@ The projection is a subset match:
 
 Arithmetic operand projections use {"type": "...", "value": ...} where type is
 one of number, name, special, string, substitution, indirect, other.
+
+Redirect contract: redirects[].fd is an integer or null (for example 2 for
+"2>/dev/null" and 0 for "0< file.txt"); it is never a string.
 """
 
 import json
@@ -283,7 +286,7 @@ def main():
 
         # BA-S1-29..55 (already covered by golden files); verify every numbered
         # case has a golden or a special test above.
-        expected_cases = ["BA-S1-%02d" % i for i in range(1, 67)]
+        expected_cases = ["BA-S1-%02d" % i for i in range(1, 68)]
         covered = set(n[:-5] for n in names)
         covered.update(["BA-S1-01", "BA-S1-25", "BA-S1-27", "BA-S1-28", "BA-S1-36"])
         missing = [c for c in expected_cases if c not in covered]

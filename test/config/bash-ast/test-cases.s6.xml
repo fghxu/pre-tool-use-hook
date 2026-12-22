@@ -327,5 +327,10 @@
       <tool-name>Bash</tool-name>
       <copilot-command><![CDATA[history --help]]></copilot-command>
     </test-case>
+    <test-case category="BA-S6-E24" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>remote cd etc redirect to NUL asks NUL is ordinary file on Linux</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh web1 "cd /etc && echo hi > NUL"]]></copilot-command>
+    </test-case>
   </category-group>
 </commands>

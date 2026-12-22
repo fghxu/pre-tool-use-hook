@@ -302,5 +302,25 @@
       <tool-name>run_in_terminal</tool-name>
       <copilot-command><![CDATA[Get-Content ./x.sh | bash -s]]></copilot-command>
     </test-case>
+    <test-case category="BA-S4-X16" expected="allow" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>KnownHostsCommand echo allowed</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o KnownHostsCommand="echo hi" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X17" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto">
+      <description>KnownHostsCommand unknown program asks</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[ssh -o KnownHostsCommand="evil_backdoor -flag" web1 uptime]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X18" expected="ask" host-os="windows" ide="Copilot" outer-shell="auto" reason-contains="PowerShell parse error">
+      <description>PowerShell outer with bash-only syntax asks parse error</description>
+      <tool-name>run_in_terminal</tool-name>
+      <copilot-command><![CDATA[for ((i=0; i<3; i++)); do echo $i; done]]></copilot-command>
+    </test-case>
+    <test-case category="BA-S4-X19" expected="ask" host-os="windows" ide="ClaudeCode" outer-shell="auto" reason-contains="parse error">
+      <description>bash outer with PowerShell-only syntax asks parse error</description>
+      <tool-name>Bash</tool-name>
+      <copilot-command><![CDATA[Get-ChildItem | Where-Object { $_ -eq 'x' }]]></copilot-command>
+    </test-case>
   </category-group>
 </commands>
