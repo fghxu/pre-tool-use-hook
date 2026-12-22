@@ -80,7 +80,7 @@ Why this test is vacuous:
 
 ```text
 exit=2
-stderr: -c: line 1: unexpected EOF while looking for matching `''`
+stderr: -c: line 1: unexpected EOF while looking for matching `''
 ```
 
 3. Because `BA-S3-E42` has no `reason-contains` attribute, it passes via bash parse error even if `max_depth` is never implemented.
@@ -96,7 +96,7 @@ Drop-in fix using a single-word inner command (`pwd`) that requires no innermost
 <test-case category="BA-S3-E42B" expected="allow" host-os="linux" ide="ClaudeCode" outer-shell="auto">
   <description>wrapper recursion depth at max_depth (4 == 4) allows</description>
   <tool-name>Bash</tool-name>
-  <copilot-command><![CDATA[bash -c "bash -c 'bash -c \"bash -c pwd\"'"' [unclear: final quoting in screenshot]]]></copilot-command>
+  <copilot-command><![CDATA[bash -c "bash -c 'bash -c \"bash -c pwd\"'"]]></copilot-command>
 </test-case>
 ```
 
@@ -104,7 +104,7 @@ Drop-in fix using a single-word inner command (`pwd`) that requires no innermost
 
 ### 3.1 R2-3: BA-S3-80 Wall-Clock Budget Seam Timing
 
-In `Run-Tests.ps1` (lines 707-749), `BA-S3-80-wall-budget` runs `bash -c "bash -c 'ls /tmp'"` (3 parser requests) with `Start-Sleep -Milliseconds 800` inside `$script:BashAstOverride` against `config.wall-budget.json` (`max_wall_ms = 2200`).
+In `Run-Tests.ps1` (lines 707-749), `BA-S3-80-wall-budget` runs `bash -c "bash -c 'ls /tmp'"` (3 parser requests) with `Start-Sleep -Milliseconds 800` inside `$script:BashAstOverride` against `config.wall-budget.json` (`max_wall_ms = 2200`):
 
 1. Before Call 3 starts, elapsed time is roughly `1610 ms < 2200 ms` (`590 ms` remaining). Unlike `ReadLineAsync().Wait(590)` on a subprocess pipe, an in-process `$script:BashAstOverride` sleep cannot be preempted mid-call and returns `{ ok = $true }` at `~2420 ms`.
 2. If `Get-BashAst` checks `$wallWatch.ElapsedMilliseconds >= $maxWallMs` only before calling `$script:BashAstOverride` (and not after it returns), Call 3 succeeds, no fourth call occurs, and `Invoke-Classify` returns `allow` instead of `ask`.
