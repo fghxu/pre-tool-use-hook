@@ -524,13 +524,13 @@ function Resolve-BashAstPath {
         $normalized = $normalized.Substring(1)
         $absolute = $false
     }
-    elseif (-not $absolute -and $Remote) {
+    elseif (-not $absolute -and $Remote -and $Cwd) {
         $normalized = "$Cwd/$normalized"
         $absolute = $normalized.StartsWith('/')
         $homePrefix = $normalized -eq '~' -or $normalized.StartsWith('~/')
         if ($homePrefix) { $normalized = $normalized.Substring(1); $absolute = $false }
     }
-    elseif (-not $absolute -and -not $Remote -and -not ($normalized -match '^[A-Za-z]:')) {
+    elseif (-not $absolute -and -not $Remote -and $Cwd -and -not ($normalized -match '^[A-Za-z]:')) {
         $normalized = "$Cwd/$normalized"
         $absolute = $normalized.StartsWith('/')
     }
@@ -1564,7 +1564,7 @@ function Expand-BashInvocation {
     $domain = Get-CommandDomain -Command $commandText
     if ($domain -eq 'powershell') { $domain = 'linux' }
     $pipeStdin = @($Invocation.stdin | Where-Object { $_.kind -eq 'pipe' })
-    $ctx = New-ResolveContext -HasStdinSource (@($Invocation.stdin).Count -gt 0) -StdinText $(if (@($Invocation.stdin).Count) { $Invocation.stdin[0].text } else { $null }) -StdinIsLiteral $(if (@($Invocation.stdin).Count) { [bool]$Invocation.stdin[0].static } else { $false }) -IsPipelineSink ($pipeStdin.Count -gt 0) -IsRemote $Remote -Depth $Depth
+    $ctx = New-ResolveContext -HasStdinSource (@($Invocation.stdin).Count -gt 0) -StdinText $(if (@($Invocation.stdin).Count) { $Invocation.stdin[0].text } else { $null }) -StdinIsLiteral $(if (@($Invocation.stdin).Count) { [bool]$Invocation.stdin[0].static } else { $false }) -IsPipelineSink ($pipeStdin.Count -gt 0) -IsRemote $Remote -Depth $Depth -Cwd ([string]$workingCwd)
     $resolved = Resolve-Command -Command $commandText -Domain $domain -Config $config -IsRemote $Remote -Ctx $ctx
     $tier = $resolved.Tier
     if ($resolved.Decision -eq 'allow' -and $tier -in @('', 'read_only') -and @($Invocation.redirects | Where-Object { $_.kind -in @('write', 'append', 'readwrite') }).Count -gt 0) { $tier = 'editable_path' }

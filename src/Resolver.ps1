@@ -144,7 +144,8 @@ function New-ResolveContext {
         [bool]$IsRemote = $false,
         [int]$Depth = 0,
         [bool]$ArgsFromStdin = $false,
-        [bool]$StdinLiteralDouble = $false
+        [bool]$StdinLiteralDouble = $false,
+        [string]$Cwd = ''
     )
     return [PSCustomObject]@{
         HasStdinSource     = $HasStdinSource
@@ -156,6 +157,7 @@ function New-ResolveContext {
         Depth              = $Depth
         ArgsFromStdin      = $ArgsFromStdin
         StdinLiteralDouble = $StdinLiteralDouble
+        Cwd                = $Cwd
     }
 }
 
@@ -166,7 +168,8 @@ function Copy-ResolveContext {
         -StdinIsLiteral $Ctx.StdinIsLiteral -IsPipelineSink $Ctx.IsPipelineSink `
         -ResolvedExecutable $Ctx.ResolvedExecutable -IsRemote $Ctx.IsRemote `
         -Depth $Ctx.Depth -ArgsFromStdin $Ctx.ArgsFromStdin `
-        -StdinLiteralDouble ([bool]$Ctx.StdinLiteralDouble)
+        -StdinLiteralDouble ([bool]$Ctx.StdinLiteralDouble) `
+        -Cwd ([string]$Ctx.Cwd)
 }
 
 function ConvertTo-GateAsk {
@@ -2063,7 +2066,7 @@ function Resolve-Command {
             # An empty map (no flags) is valid -> evaluate -> default.
             if ($null -ne $paramMap) {
                 $owningDomain = $entryDomainKey
-                $pResult = Evaluate-ParameterRules -Entry $entry -ParamMap $paramMap -Config $Config -Command $Command -DisplayName $firstToken -Domain $owningDomain
+                $pResult = Evaluate-ParameterRules -Entry $entry -ParamMap $paramMap -Config $Config -Command $Command -DisplayName $firstToken -Domain $owningDomain -Ctx $Ctx
                 if ($pResult) { return $pResult }
             }
         }
@@ -3053,7 +3056,8 @@ function Get-ShellTokens {
 function Get-ShellParameterMap {
     param(
         [string]$Command,
-        $Entry
+        $Entry,
+        [string[]]$Argv
     )
     # Legacy lowercase value-taking flag names (match='values' rules). Kept for
     # the flag-only-entry unrecognized-value path in Evaluate-ParameterRules.
@@ -3070,6 +3074,11 @@ function Get-ShellParameterMap {
     $globalValueTaking = @{}
     $subValueTaking = @{}
     $recognized = @{}
+    # Section 8.9.1 (review v2 V2-B1): single-dash whole-word options named by a
+    # rule (find -delete/-exec/-fprint). Looked up before a word is split into
+    # one-letter flags. write_path options always take a value.
+    $wholeWord = @{}
+    $hasSlashParams = $false
     $hasSubcommandRules = $false
     foreach ($rule in $Entry.rules) {
         if (Get-Member -InputObject $rule -Name 'subcommand' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
@@ -3077,12 +3086,17 @@ function Get-ShellParameterMap {
         }
         $names = @($rule.param)
         if ($names -is [string]) { $names = @($names) }
-        foreach ($n in $names) { $recognized["$n".ToLowerInvariant()] = $true }
+        foreach ($n in $names) {
+            $ln = "$n".ToLowerInvariant()
+            $recognized[$ln] = $true
+            if ($ln -match '^-(?!-)') { $wholeWord[$ln] = $true }
+            if ("$n".StartsWith('/')) { $hasSlashParams = $true }
+        }
         $m = "$($rule.match)"
         if ($m -eq 'values') {
             foreach ($n in $names) { $valueTaking["$n".ToLowerInvariant()] = $true }
         }
-        if ($m -eq 'values' -or $m -eq 'regex_outside') {
+        if ($m -eq 'values' -or $m -eq 'regex_outside' -or $m -eq 'write_path') {
             $rpos = ''
             if (Get-Member -InputObject $rule -Name 'position' -MemberType NoteProperty -ErrorAction SilentlyContinue) { $rpos = "$($rule.position)" }
             if ($rpos -eq 'global') {
@@ -3096,8 +3110,33 @@ function Get-ShellParameterMap {
     if ((Get-Member -InputObject $Entry -Name 'global_value_flags' -MemberType NoteProperty -ErrorAction SilentlyContinue) -and $Entry.global_value_flags) {
         foreach ($g in $Entry.global_value_flags) { $globalValueTaking["$g".ToLowerInvariant()] = $true }
     }
+    # Section 8.9.1 item 2: an entry with "double_dash_ends_options": false (find)
+    # keeps scanning options after "--". Default true preserves legacy behavior.
+    $ddEndsOptions = $true
+    if (Get-Member -InputObject $Entry -Name 'double_dash_ends_options' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        $ddEndsOptions = [bool]$Entry.double_dash_ends_options
+    }
+    # Section 8.9.1 item 3: a "/"-prefixed word is a DOS-style option only when
+    # the entry names at least one "/"-style parameter. Otherwise it is an operand
+    # or an option value (so POSIX paths like /opt/app are never options and
+    # value-taking options accept them).
+    $looksLikeOption = {
+        param($t)
+        $ts = "$t"
+        # A bare "-" is a value (stdin/stdout convention), never an option.
+        if ($ts -ne '-' -and $ts -match '^-') { return $true }
+        if ($hasSlashParams -and $ts -match '^/[^/]') { return $true }
+        return $false
+    }
 
-    $tokens = Get-ShellTokens -Text $Command
+    # Section 8.9.1 item 4: AST input passes the exact argument list so the map is
+    # never built from a second tokenization of the canonical text.
+    if ($PSBoundParameters.ContainsKey('Argv') -and $Argv) {
+        $tokens = @($Argv)
+    }
+    else {
+        $tokens = Get-ShellTokens -Text $Command
+    }
     $map = @{}
     if ($tokens.Count -lt 2) { return $map }   # only program token (or none)
 
@@ -3161,7 +3200,10 @@ function Get-ShellParameterMap {
         }
         if ($tok -eq '--') {
             $sawFlag = $true
-            $sawDoubleDash = $true
+            # 8.9.1 item 2: only entries with double_dash_ends_options (default
+            # true) stop option scanning here. find (false) keeps scanning, so
+            # "find -- dir -delete" still sees -delete as an option.
+            if ($ddEndsOptions) { $sawDoubleDash = $true }
             continue
         }
 
@@ -3177,7 +3219,7 @@ function Get-ShellParameterMap {
             else {
                 $name = $lower
                 $active = $subValueTaking.ContainsKey($name) -or ($isGlobalOcc -and $globalValueTaking.ContainsKey($name))
-                if ($active -and ($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
+                if ($active -and ($i + 1) -lt $tokens.Count -and -not (& $looksLikeOption $tokens[$i + 1])) {
                     $map[$name] = $tokens[$i + 1]
                     & $record $tok $tokens[$i + 1] $isGlobalOcc
                     $i++
@@ -3188,8 +3230,10 @@ function Get-ShellParameterMap {
                 }
             }
         }
-        elseif ($lower -match '^/[^/]') {
-            # DOS-style: /name:value | /name value | /name (boolean)
+        elseif ($hasSlashParams -and $lower -match '^/[^/]') {
+            # DOS-style: /name:value | /name value | /name (boolean). Only when
+            # the entry names a "/"-style parameter (8.9.1 item 3); otherwise a
+            # "/" word is an operand or an option value.
             $sawFlag = $true
             $isGlobalOcc = (-not $seenPositional)
             if ($lower -match '^(/[^=:]+)[:=](.*)$') {
@@ -3200,7 +3244,7 @@ function Get-ShellParameterMap {
             else {
                 $name = $lower
                 $active = $subValueTaking.ContainsKey($name) -or ($isGlobalOcc -and $globalValueTaking.ContainsKey($name))
-                if ($active -and ($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
+                if ($active -and ($i + 1) -lt $tokens.Count -and -not (& $looksLikeOption $tokens[$i + 1])) {
                     $map[$name] = $tokens[$i + 1]
                     & $record $tok $tokens[$i + 1] $isGlobalOcc
                     $i++
@@ -3212,9 +3256,38 @@ function Get-ShellParameterMap {
             }
         }
         elseif ($lower -match '^-[^-]') {
-            # short flag or cluster: -x, -xVALUE, -x value, -x=value, -abc
+            # short flag, cluster, or whole-word single-dash option (8.9.1 item 1)
             $sawFlag = $true
             $isGlobalOcc = (-not $seenPositional)
+            # Whole-word lookup first: -delete, -exec, -fprint, -c, -C, etc.
+            $wwName = $lower
+            $wwHasValue = $false
+            $wwValue = $null
+            if ($lower -match '^(-[^=]+)=(.*)$') {
+                $wwName = $matches[1]
+                $wwValue = $matches[2]
+                $wwHasValue = $true
+            }
+            if ($wholeWord.ContainsKey($wwName)) {
+                if ($wwHasValue) {
+                    $origPair = [regex]::Match($tok, '^(-[^=]+)=(.*)$')
+                    $map[$wwName] = $wwValue
+                    & $record $origPair.Groups[1].Value $origPair.Groups[2].Value $isGlobalOcc
+                }
+                else {
+                    $active = $subValueTaking.ContainsKey($wwName) -or ($isGlobalOcc -and $globalValueTaking.ContainsKey($wwName))
+                    if ($active -and ($i + 1) -lt $tokens.Count -and -not (& $looksLikeOption $tokens[$i + 1])) {
+                        $map[$wwName] = $tokens[$i + 1]
+                        & $record $tok $tokens[$i + 1] $isGlobalOcc
+                        $i++
+                    }
+                    else {
+                        $map[$wwName] = $null
+                        & $record $tok $null $isGlobalOcc
+                    }
+                }
+                continue
+            }
             $rest = $tok.Substring(1)
             for ($j = 0; $j -lt $rest.Length; $j++) {
                 $shortOrig = ('-' + $rest[$j])
@@ -3227,7 +3300,7 @@ function Get-ShellParameterMap {
                         $map[$shortLower] = $remainder
                         & $record $shortOrig $remainder $isGlobalOcc
                     }
-                    elseif (($i + 1) -lt $tokens.Count -and -not ($tokens[$i + 1] -match '^[-/]')) {
+                    elseif (($i + 1) -lt $tokens.Count -and -not (& $looksLikeOption $tokens[$i + 1])) {
                         $map[$shortLower] = $tokens[$i + 1]
                         & $record $shortOrig $tokens[$i + 1] $isGlobalOcc
                         $i++
@@ -3352,6 +3425,7 @@ function Test-ParamRule {
 
         switch ($matchKind) {
             'present' { return $true }
+            'write_path' { return $true }
             'values' {
                 foreach ($val in $values) {
                     if ($null -eq $val) { continue }
@@ -3441,6 +3515,85 @@ function Test-RuleMatch {
     return $true
 }
 
+function Resolve-WritePathRule {
+    <#
+    .SYNOPSIS
+        Evaluate a match='write_path' parameter rule (Section 8.9 / 15 item 1).
+        Every value of the option goes through the path ladder. Discard targets
+        allow; "-" allows only when the rule sets dash_is_stdout (curl), else it
+        is a relative file; an option present with no value asks. An allowed
+        real file yields tier editable_path; an ask carries the ladder reason.
+    #>
+    param(
+        $Rule,
+        $ParamMap,
+        $Config,
+        [string]$Command,
+        [string]$DisplayName,
+        [bool]$Remote,
+        [string]$Cwd
+    )
+    $names = @($Rule.param)
+    if ($names -is [string]) { $names = @($names) }
+    $dashIsStdout = $false
+    if (Get-Member -InputObject $Rule -Name 'dash_is_stdout' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        $dashIsStdout = [bool]$Rule.dash_is_stdout
+    }
+
+    # Collect the values recorded for this rule's parameters (lowercase view;
+    # write_path rules are never position=global).
+    $values = New-Object System.Collections.Generic.List[object]
+    $flagList = @()
+    if ($ParamMap.ContainsKey('_flagsLower')) { $flagList = @($ParamMap['_flagsLower']) }
+    $valMap = $null
+    if ($ParamMap.ContainsKey('_valuesLower')) { $valMap = $ParamMap['_valuesLower'] }
+    $present = $false
+    foreach ($nm in $names) {
+        $key = "$nm".ToLowerInvariant()
+        if ($flagList -contains $key) { $present = $true }
+        if ($valMap -and $valMap.ContainsKey($key)) {
+            foreach ($v in $valMap[$key]) { $values.Add($v) | Out-Null }
+        }
+    }
+    if (-not $present) { return $null }
+
+    $anyAsk = $null
+    $anyRealAllow = $false
+    foreach ($val in $values) {
+        if ($null -eq $val) {
+            # Option present with no value: cannot know the target -> ask.
+            return [PSCustomObject]@{
+                Command = $Command; Decision = 'ask'
+                Reason = "$DisplayName write-path option with no target (modifying)"; MatchedPattern = $DisplayName; Risk = 'medium'; Tier = 'modifying'
+            }
+        }
+        $path = "$val"
+        if ($path -eq '-') {
+            if ($dashIsStdout) { continue }   # curl -o - writes to stdout
+            # else: "-" is a file literally named "-" -> fall through to ladder
+        }
+        $policy = Resolve-BashAstPath -Path $path -Config $Config -Remote $Remote -Cwd $Cwd -Verb 'file write to'
+        if ($policy.Decision -eq 'ask') {
+            if (-not $anyAsk) { $anyAsk = $policy }
+        }
+        elseif ($policy.Reason -notmatch 'discard target') {
+            $anyRealAllow = $true
+        }
+    }
+    if ($anyAsk) {
+        return [PSCustomObject]@{
+            Command = $Command; Decision = 'ask'
+            Reason = $anyAsk.Reason; MatchedPattern = $DisplayName; Risk = $anyAsk.Risk; Tier = 'modifying'
+        }
+    }
+    $tier = if ($anyRealAllow) { 'editable_path' } else { 'read_only' }
+    $reason = if ($anyRealAllow) { "$DisplayName (write_path to allowed target)" } else { "$DisplayName (write_path to discard target)" }
+    return [PSCustomObject]@{
+        Command = $Command; Decision = 'allow'
+        Reason = $reason; MatchedPattern = $DisplayName; Risk = 'none'; Tier = $tier
+    }
+}
+
 function Evaluate-ParameterRules {
     param(
         $Entry,
@@ -3448,7 +3601,8 @@ function Evaluate-ParameterRules {
         $Config,
         [string]$Command,
         [string]$DisplayName,
-        [string]$Domain
+        [string]$Domain,
+        [PSCustomObject]$Ctx = $null
     )
 
     # Does this entry declare any subcommand rule? Drives the usage/unregistered
@@ -3464,16 +3618,30 @@ function Evaluate-ParameterRules {
     $effectiveStrict = Get-EffectiveStrictness -Config $Config -Domain $Domain -Entry $Entry
 
     # 1. Modifying rules (compound + subcommand + flag-only), config order.
+    #    write_path rules (Load-Config stamps them 'modifying') get the path
+    #    ladder instead of a plain ask (Section 8.9 / 15 item 1).
+    $wpRemote = [bool]($Ctx -and $Ctx.IsRemote)
+    $wpCwd = if ($Ctx) { [string]$Ctx.Cwd } else { '' }
+    $wpAllowResult = $null
     foreach ($rule in $Entry.rules) {
-        if ($rule.decision -eq 'modifying' -and (Test-RuleMatch $rule $ParamMap)) {
-            $risk = 'unknown'
-            if (Get-Member -InputObject $rule -Name 'risk' -MemberType NoteProperty -ErrorAction SilentlyContinue) { $risk = $rule.risk }
-            return [PSCustomObject]@{
-                Command = $Command; Decision = 'ask'
-                Reason = "$DisplayName (parameter rule: modifying)"; MatchedPattern = $DisplayName; Risk = $risk; Tier = 'modifying'
-            }
+        if ($rule.decision -ne 'modifying') { continue }
+        if (-not (Test-RuleMatch $rule $ParamMap)) { continue }
+        if ("$($rule.match)" -eq 'write_path') {
+            $wpRes = Resolve-WritePathRule -Rule $rule -ParamMap $ParamMap -Config $Config -Command $Command -DisplayName $DisplayName -Remote $wpRemote -Cwd $wpCwd
+            if ($wpRes -and $wpRes.Decision -eq 'ask') { return $wpRes }
+            if ($wpRes -and -not $wpAllowResult) { $wpAllowResult = $wpRes }
+            continue
+        }
+        $risk = 'unknown'
+        if (Get-Member -InputObject $rule -Name 'risk' -MemberType NoteProperty -ErrorAction SilentlyContinue) { $risk = $rule.risk }
+        return [PSCustomObject]@{
+            Command = $Command; Decision = 'ask'
+            Reason = "$DisplayName (parameter rule: modifying)"; MatchedPattern = $DisplayName; Risk = $risk; Tier = 'modifying'
         }
     }
+    # A write_path rule that resolved to an allowed real path allows the command
+    # (tier editable_path) once no other modifying rule fired.
+    if ($wpAllowResult) { return $wpAllowResult }
 
     # 2. Strictness_gated rules: allow in normal/loose, ask when effective strict.
     foreach ($rule in $Entry.rules) {

@@ -1057,6 +1057,14 @@ function Test-ConfigSchema {
                         }
                     }
                 }
+                # Entry-level double_dash_ends_options (optional, default true, D-8 /
+                # review v2 V2-B1): when false (find), '--' does NOT end option
+                # scanning, because GNU find still runs predicates after '--'.
+                if (Get-Member -InputObject $pEntry -Name 'double_dash_ends_options' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                    if ($pEntry.double_dash_ends_options -isnot [bool]) {
+                        throw "Configuration validation failed: parameter_commands entry '$cmdName' (domain '$domainKey') double_dash_ends_options must be a boolean"
+                    }
+                }
                 foreach ($rule in $pEntry.rules) {
                     # Rule forms (2026-09-16 subcommand framework):
                     #   A: subcommand only            (prefix match on positionals)
@@ -1074,8 +1082,29 @@ function Test-ConfigSchema {
                     }
                     if ($hasParam) {
                         # v6 Slice 2 (spec 3.1.1): match gains 'regex' and 'regex_outside'.
-                        if (-not (Get-Member -InputObject $rule -Name 'match' -MemberType NoteProperty) -or $rule.match -notin @('present','values','regex','regex_outside')) {
-                            throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') must have 'match' of 'present', 'values', 'regex' or 'regex_outside'"
+                        # D-8: match gains 'write_path' (every value of the option goes
+                        # through the path ladder).
+                        if (-not (Get-Member -InputObject $rule -Name 'match' -MemberType NoteProperty) -or $rule.match -notin @('present','values','regex','regex_outside','write_path')) {
+                            throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') must have 'match' of 'present', 'values', 'regex', 'regex_outside' or 'write_path'"
+                        }
+                        # write_path rules (D-8 item 6 / review v2 V2-B4): they must NOT
+                        # carry 'values' or 'regex' (the value is a path, not a choice),
+                        # and 'dash_is_stdout' is meaningful ONLY on a write_path rule.
+                        if ($rule.match -eq 'write_path') {
+                            if (Get-Member -InputObject $rule -Name 'values' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                                throw "Configuration validation failed: write_path rule in '$cmdName' (domain '$domainKey') must not have 'values'"
+                            }
+                            if (Get-Member -InputObject $rule -Name 'regex' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                                throw "Configuration validation failed: write_path rule in '$cmdName' (domain '$domainKey') must not have 'regex'"
+                            }
+                            if (Get-Member -InputObject $rule -Name 'dash_is_stdout' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                                if ($rule.dash_is_stdout -isnot [bool]) {
+                                    throw "Configuration validation failed: write_path rule in '$cmdName' (domain '$domainKey') dash_is_stdout must be a boolean"
+                                }
+                            }
+                        }
+                        elseif (Get-Member -InputObject $rule -Name 'dash_is_stdout' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                            throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') dash_is_stdout is only allowed on a write_path rule"
                         }
                         if ($rule.match -in @('values','regex','regex_outside')) {
                             if (-not (Get-Member -InputObject $rule -Name 'values' -MemberType NoteProperty) -or -not $rule.values) {
@@ -1102,7 +1131,21 @@ function Test-ConfigSchema {
                             throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') case_sensitive_param must be a boolean"
                         }
                     }
-                    if (-not (Get-Member -InputObject $rule -Name 'decision' -MemberType NoteProperty) -or $rule.decision -notin @('read-only','modifying','strictness_gated')) {
+                    if ($hasParam -and $rule.match -eq 'write_path') {
+                        # D-8 item 4: 'decision' is OPTIONAL on a write_path rule; if
+                        # given it must be 'modifying'. Load-Config STAMPS 'modifying'
+                        # when missing so Evaluate-ParameterRules handles it in its
+                        # modifying pass (which only looks at decision -eq 'modifying').
+                        if (Get-Member -InputObject $rule -Name 'decision' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+                            if ($rule.decision -ne 'modifying') {
+                                throw "Configuration validation failed: write_path rule in '$cmdName' (domain '$domainKey') decision must be 'modifying' when given"
+                            }
+                        }
+                        else {
+                            $rule | Add-Member -MemberType NoteProperty -Name 'decision' -Value 'modifying' -Force
+                        }
+                    }
+                    elseif (-not (Get-Member -InputObject $rule -Name 'decision' -MemberType NoteProperty) -or $rule.decision -notin @('read-only','modifying','strictness_gated')) {
                         throw "Configuration validation failed: rule in '$cmdName' (domain '$domainKey') must have 'decision' of 'read-only', 'modifying', or 'strictness_gated'"
                     }
                 }

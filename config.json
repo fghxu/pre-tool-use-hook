@@ -680,7 +680,9 @@
         { "name": "cd",       "patterns": ["cd *"],                            "description": "Change directory (read-only for filesystem)" },
         { "name": "who",      "patterns": ["who", "whoami","quser","w$"],  "description": "Show logged-in users" },
         { "name": "env",      "patterns": ["^env$", "printenv *", "^printenv$"],  "description": "Display environment variables" },
-        { "name": "history",  "patterns": ["history *"],                       "description": "Show command history" },
+        { "name": "history",  "patterns": ["history\\z", "history [0-9]+\\z"],  "description": "Show command history (bounded forms only)" },
+        { "name": "path names", "patterns": ["(?:basename|dirname|readlink|realpath) *"], "description": "Print or resolve path names" },
+        { "name": "grep variants", "patterns": ["(?:egrep|fgrep|zgrep) *"],    "description": "Search text patterns" },
         { "name": "date",     "patterns": ["date"],                            "description": "Display current date/time" },
         { "name": "uptime",   "patterns": ["uptime"],                          "description": "Show system uptime" },
         { "name": "lsof",     "patterns": ["lsof *"],                          "description": "List open files" },
@@ -745,7 +747,8 @@
         { "name": "crontab",  "patterns": ["crontab *", "crontab -e", "crontab -r", "crontab -"], "risk": "medium", "description": "Edit/remove scheduled jobs" },
         { "name": "wget",      "patterns": ["wget (?!.*-O-).*", "wget (?!.*-qO-).*"],             "risk": "medium", "description": "Download files from web" },
         { "name": "tee",       "patterns": ["tee *"],                          "risk": "medium", "description": "Write stdin to file(s)" },
-        { "name": "chpasswd",  "patterns": ["chpasswd *", "chpasswd"],         "risk": "high",   "description": "Change user passwords in batch" }
+        { "name": "chpasswd",  "patterns": ["chpasswd *", "chpasswd"],         "risk": "high",   "description": "Change user passwords in batch" },
+        { "name": "history options", "patterns": ["history -*"],               "risk": "medium", "description": "Modify shell history" }
       ]
     },
 
@@ -762,6 +765,9 @@
       "_comment_tiers": "read_only => allow in every mode | strictness_gated => allow in normal/loose, ask in strict | modifying => ask always ('risk' shown in prompt). Optional per-domain modifying_strictness is honored only when the global one is 'normal'.",
       "read_only": [
         { "name": "ssh-keyscan", "patterns": ["ssh-keyscan *"], "description": "Collect SSH public host keys (read-only)" },
+        { "name": "ssh-keygen fingerprint", "patterns": ["ssh-keygen -(?:l|lf|lv|lvf|lqv) .*"], "description": "List key fingerprints (read-only; can consume stdin)" },
+        { "name": "nc port check", "patterns": ["nc(?=.{0,300}?[ ]-[nuv46]{0,4}z)(?:[ ]-[nuvz46]{1,6}|[ ]-w[ ]?[0-9]{1,4}){1,6}[ ](?!-)[A-Za-z0-9._:-]{1,253}(?:[ ][0-9]{1,5}(?:-[0-9]{1,5})?){1,8}\\z"], "description": "Port check with -z only (no -e, -c, -l, -o or other options)" },
+        { "name": "splunk btool list", "patterns": ["splunk btool [A-Za-z0-9_]{1,64} list(?:[ ]--debug|[ ]--app=[A-Za-z0-9_.-]{1,64}|[ ]--user=[A-Za-z0-9_.-]{1,64}|[ ](?!-)[A-Za-z0-9_:./-]{1,128}){0,4}\\z"], "description": "Show merged Splunk configuration" },
         { "name": "javap",    "patterns": ["javap *"],                          "description": "Disassemble/inspect Java class files" },
 		{ "name": "adb devices",     "patterns": ["adb devices*"],              "description": "List attached Android devices" },
         { "name": "adb logcat read", "patterns": ["adb logcat (?!.*-c).*"], "description": "Dump device log (excludes -c clear)" },
@@ -841,7 +847,8 @@
         { "name": "terraform init",          "patterns": ["terraform *init*"],                     "risk": "low",    "description": "Initialize working directory, download providers" },
         { "name": "terraform get",           "patterns": ["terraform get*"],                       "risk": "low",    "description": "Download and install modules" },
         { "name": "terraform providers mirror","patterns": ["terraform *providers mirror*"],       "risk": "low",    "description": "Mirror providers to local filesystem" },
-        { "name": "terraform fmt",           "patterns": ["terraform fmt*", "terraform *fmt*"],        "risk": "low",    "description": "Reformat config files in place" }
+        { "name": "terraform fmt",           "patterns": ["terraform fmt*", "terraform *fmt*"],        "risk": "low",    "description": "Reformat config files in place" },
+        { "name": "ssh",                     "patterns": ["ssh *", "ssh"],                             "risk": "low",    "description": "Remote shell wrapper (remote command classified separately)" }
       ],
       "modifying": [
         { "name": "gh pr create",      "patterns": ["gh pr create*"],      "risk": "medium", "description": "Create pull request" },
@@ -914,7 +921,9 @@
             { "param": "-X", "match": "values", "values": ["DELETE"], "decision": "modifying", "risk": "high" },
             { "param": ["-d","--data","--data-raw","--data-binary","--data-urlencode"], "match": "present", "decision": "modifying", "risk": "medium" },
             { "param": ["-F","--form"], "match": "present", "decision": "modifying", "risk": "medium" },
-            { "param": ["-T","--upload-file"], "match": "present", "decision": "modifying", "risk": "medium" }
+            { "param": ["-T","--upload-file"], "match": "present", "decision": "modifying", "risk": "medium" },
+            { "param": ["-o","--output"], "match": "write_path", "dash_is_stdout": true },
+            { "param": ["-K","--config"], "match": "present", "decision": "modifying", "risk": "medium" }
           ],
           "default": "read-only"
         },
@@ -1152,9 +1161,7 @@
               "param": [
                 "--output"
               ],
-              "match": "present",
-              "decision": "strictness_gated",
-              "risk": "low"
+              "match": "write_path"
             },
             {
               "subcommand": [
@@ -1271,6 +1278,14 @@
             },
             {
               "param": [
+                "--ext-diff"
+              ],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "medium"
+            },
+            {
+              "param": [
                 "--version",
                 "-v"
               ],
@@ -1279,6 +1294,31 @@
             }
           ],
           "default": "read-only"
+        },
+        "find": {
+          "default": "read-only",
+          "double_dash_ends_options": false,
+          "rules": [
+            {
+              "param": ["-delete", "-exec", "-execdir", "-ok", "-okdir"],
+              "match": "present",
+              "decision": "modifying",
+              "risk": "high"
+            },
+            {
+              "param": ["-fprint", "-fprint0", "-fprintf", "-fls"],
+              "match": "write_path"
+            }
+          ]
+        },
+        "sort": {
+          "default": "read-only",
+          "rules": [
+            {
+              "param": ["-o", "--output"],
+              "match": "write_path"
+            }
+          ]
         }
       }
     },
