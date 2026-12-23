@@ -809,6 +809,47 @@ $script:ScriptRunnerMatchers = @(
             return $null
         }
     }
+    # POSIX shell runner (bash-ast design Section 8.8). Text-level matcher used by
+    # the legacy pass and by the engine's own step-9 recursion (a bash script that
+    # sources another script). The bash-ast pass reaches the same engine through
+    # Expand-BashAstDrilldown in BashAst.ps1, which works on the argument list.
+    @{
+        Runner = 'bash'
+        Match  = {
+            param([string]$Text)
+            $s = ($Text -replace '^\s*&\s+', '').Trim()
+            if (-not $s) { return $null }
+            # source/. <literal path>  (dot-sourced script)
+            if ($s -match '^(?:source|\.)\s+(?:"([^"]+)"|''([^'']+)''|([^\s$;|&<>]+))\s*$') {
+                $p = if ($Matches[1]) { $Matches[1] } elseif ($Matches[2]) { $Matches[2] } else { $Matches[3] }
+                if ($p) { return @{ Runner = 'bash'; ScriptPath = $p } }
+            }
+            if ($s -notmatch '^(?:bash|sh|dash|zsh|ksh|ash|mksh)(?:\s|$)') { return $null }
+            # <shell> -s < <literal path>: the script arrives on stdin
+            if ($s -match '^(?:bash|sh|dash|zsh|ksh|ash|mksh)\s+.*?(?:^|\s)-s(?:\s|$).*?<\s*(?:"([^"]+)"|''([^'']+)''|([^\s$;|&<>]+))') {
+                $p = if ($Matches[1]) { $Matches[1] } elseif ($Matches[2]) { $Matches[2] } else { $Matches[3] }
+                if ($p) { return @{ Runner = 'bash'; ScriptPath = $p } }
+            }
+            # Operand form (Section 8.5.1 item 2): the FIRST non-option word is the
+            # script. -c anywhere before it, or --rcfile/--init-file, means the
+            # engine must not open a file.
+            $words = @([regex]::Matches($s, '"[^"]*"|''[^'']*''|\S+') | ForEach-Object { $_.Value })
+            $seenDD = $false
+            for ($i = 1; $i -lt $words.Count; $i++) {
+                $w = "$($words[$i])"
+                $q = $w -replace '^["'']', '' -replace '["'']$', ''
+                if ($seenDD) { if ($q) { return @{ Runner = 'bash'; ScriptPath = $q } } continue }
+                if ($w -eq '--') { $seenDD = $true; continue }
+                if ($w -match '^--(?:rcfile|init-file)') { return $null }
+                if ($w -match '^-[a-zA-Z]*c[a-zA-Z]*$') { return $null }
+                if ($w -match '^-[a-zA-Z]') { continue }
+                if ($w -eq '-') { continue }
+                if ($q -and $q -notmatch '[<>|&$*?]') { return @{ Runner = 'bash'; ScriptPath = $q } }
+                return $null
+            }
+            return $null
+        }
+    }
 )
 
 # Per-tool-call visited set: canonicalized absolute path (lowercased) -> $true.
@@ -1594,7 +1635,23 @@ function New-DrilldownFailureEntry {
 function Expand-ScriptFile {
     param(
         [string]$ScriptPath,     # path AS WRITTEN in the command/statement
-        [string]$WrapperText     # the invoking text (wrapper line or statement), for ParentCommand
+        [string]$WrapperText,    # the invoking text (wrapper line or statement), for ParentCommand
+        # bash-ast design Section 8.8: 'powershell' (default) splits the content
+        # with the PowerShell walker; 'bash' splits (and, with -BashAst, also
+        # classifies) it with the bash front end. Steps 1-7 are shared.
+        [string]$Runner = 'powershell',
+        # -BashAst: return already-classified bash-ast result entries (the bash-ast
+        # pass consumes them directly). Without it, return raw STATEMENT entries for
+        # the legacy STEP 4e pipeline (CommandText + origin metadata).
+        [switch]$BashAst,
+        [bool]$Remote = $false,
+        [string]$RemoteHost = $null,
+        [int]$Depth = 0,
+        [string]$Cwd = '',
+        $Session = $null,
+        # Anchor override for relative paths inside THIS file's statements (8.8
+        # item 5). Trailing-separator convention; empty => $Config._cwd.
+        [string]$BaseCwd = ''
     )
 
     # -- 0. GATE (defensive; sites check first) --
@@ -1609,7 +1666,7 @@ function Expand-ScriptFile {
     # -- 2. RESOLVE: anchor relative paths to $Config._cwd, unify separators,
     #      strip \\?\, collapse '..'. Do NOT use bare GetFullPath (it anchors to
     #      the PROCESS cwd and diverges under TestRunner -Cwd).
-    $full = ConvertTo-CanonicalWritePath -TargetPath $ScriptPath -Config $gate.Config
+    $full = ConvertTo-CanonicalWritePath -TargetPath $ScriptPath -Config $gate.Config -BaseCwd $BaseCwd
 
     # -- 3. EXISTS: an unread file consumes no chain slot (NOT inserted into HT).
     if (-not $full -or -not (Test-Path -LiteralPath $full -PathType Leaf)) {
@@ -1642,13 +1699,97 @@ function Expand-ScriptFile {
     #      BOM-less UTF-8 script does not mojibake under powershell.exe 5.1.
     $script:DrilldownVisited[$key] = $true
     $content = [System.IO.File]::ReadAllText($full)
+    # Directory this file lives in. Statements inside it resolve their relative
+    # paths against THIS directory, not the project cwd (bash-ast design 8.8
+    # item 5). Trailing-separator convention, same as $Config._cwd.
+    $scriptDir = [System.IO.Path]::GetDirectoryName($full) + [System.IO.Path]::DirectorySeparatorChar
+    # Only the bash runner re-anchors; the powershell path keeps today's
+    # $Config._cwd anchoring byte-for-byte (existing suites depend on it).
+    $subBaseCwd = ''
+    if ($Runner -eq 'bash') { $subBaseCwd = $scriptDir }
+
+    # -- 7b. BASH-AST CONTENT PASS (design 8.8 item 5) --
+    # A bash-ast caller wants ALREADY-CLASSIFIED entries: the content is parsed
+    # by the bash front end (line numbers come from the sidecar), nested shell
+    # invocations inside it are expanded by the front end's own drilldown hooks,
+    # and every entry is stamped with its origin so the reason follows the §6-2
+    # script template and the DisplayText carries <script:name>.
+    if ($Runner -eq 'bash' -and $BashAst) {
+        $ownSession = $false
+        $sess = $Session
+        if ($null -eq $sess) { $sess = New-BashAstSession -Config $gate.Config; $ownSession = $true }
+        $savedBase = $null
+        $hadBase = $false
+        try {
+            # -Cwd (when given) is the cwd the CONTENT runs in: '~' for a script
+            # piped to a remote shell, otherwise the script's own directory.
+            $contentCwd = if ($Cwd) { $Cwd } else { $scriptDir }
+            # Publish this file's directory as the anchor for relative paths that
+            # the content's OWN nested drilldowns resolve (8.8 item 5). Remote
+            # content has no local anchor.
+            if ($sess.PSObject.Properties['DrilldownBaseCwd']) { $savedBase = $sess.DrilldownBaseCwd; $hadBase = $true }
+            $anchor = if ($Remote) { '' } else { $scriptDir }
+            $sess | Add-Member -Force NoteProperty 'DrilldownBaseCwd' $anchor
+            $entries = @(BashFrontEnd -Text $content -IsRemote $Remote -Cwd $contentCwd `
+                -Depth ($Depth + 1) -Config $gate.Config -Session $sess -RemoteHost $RemoteHost)
+        }
+        finally {
+            if ($hadBase) { $sess | Add-Member -Force NoteProperty 'DrilldownBaseCwd' $savedBase }
+            elseif ($sess.PSObject.Properties['DrilldownBaseCwd']) { $sess.PSObject.Properties.Remove('DrilldownBaseCwd') }
+            if ($ownSession) { Stop-BashAstSession -Session $sess }
+        }
+        if (@($entries).Count -eq 0) {
+            return @(New-DrilldownFailureEntry -Text $ScriptPath -WrapperText $WrapperText `
+                -Reason "script contains no classifiable statements (fail-closed): $ScriptPath")
+        }
+        $bn = [System.IO.Path]::GetFileName($ScriptPath)
+        $bnOut = @()
+        foreach ($e in $entries) {
+            $cmdTxt = "$($e.Command)"
+            # Build the int in a variable first: in ARGUMENT mode PowerShell does
+            # not treat a leading [int] as a cast (see the 4e note in Classifier).
+            $lineNo = 0
+            if ($e.PSObject.Properties['Line']) { $lineNo = [int]$e.Line }
+            $e | Add-Member -Force NoteProperty 'OriginScript' $bn
+            if ($lineNo) { $e | Add-Member -Force NoteProperty 'LineNumber' $lineNo }
+            if ($e.PSObject.Properties['DrilldownFailure']) {
+                # A nested drilldown diagnostic (loop / cap / size / not-found) is
+                # a complete truthful reason: it must reach the user VERBATIM, so
+                # neither the §6-2 template nor the <script:> display applies. It
+                # IS still emitted - it is the only entry a failing nested file
+                # produces, and dropping it would make the whole expansion empty.
+                $bnOut += $e
+                continue
+            }
+            $e | Add-Member -Force NoteProperty 'DisplayText' "<script:$bn> $cmdTxt"
+            if ($e.Decision -eq 'ask') {
+                $stmt = $cmdTxt
+                if ($stmt.Length -gt 80) { $stmt = $stmt.Substring(0, 80) + '...' }
+                $kind = if ($e.MatchedPattern) { 'modifying command' } else { 'unknown command' }
+                $lineTxt = ''
+                if ($lineNo) { $lineTxt = " (line $lineNo)" }
+                $e.Reason = "script $bn contains ${kind}: ${stmt}${lineTxt}"
+            }
+            $bnOut += $e
+        }
+        return $bnOut
+    }
+
     # DrilldownEnabled=$false is LOAD-BEARING (spec 6.5): the engine's OWN content
     # walk must let the walker COLLAPSE any nested 'pwsh -File z' to the bare path
     # z WITHOUT expanding it. Step 9b is the single, intended expansion point for
     # those collapsed paths (RUL-1). If we left drilldown ON here, the walker's own
     # SITE A would expand z and claim its HT key first, so 9b's re-expansion hits
     # the loop-check and mints a spurious 'recursive' FAILURE (SD-Allow-NestedFile).
-    $stmts = @(Get-PowerShellCommands -Command $content -DrilldownEnabled $false)   # existing walker (F3/F4)
+    if ($Runner -eq 'bash') {
+        # Bash content: the PowerShell walker would misread shell syntax, so the
+        # legacy bash pass uses the shell splitter (no line numbers => the §6-2
+        # reason omits '(line N)' on this path; the bash-ast pass has them).
+        $stmts = @(Split-Commands -Command $content -Domain 'linux')
+    }
+    else {
+        $stmts = @(Get-PowerShellCommands -Command $content -DrilldownEnabled $false)   # existing walker (F3/F4)
+    }
 
     # -- 8. EMPTY / UNPARSABLE: zero commands -> recover the raw top-level
     #      statement texts; still zero -> fail-closed ask. Two distinct shapes:
@@ -1721,10 +1862,12 @@ function Expand-ScriptFile {
         $inv = Find-ScriptRunnerInvocation -SegmentText $text
         if ($inv) {
             $lk = $inv.ScriptPath
-            $lkFull = ConvertTo-CanonicalWritePath -TargetPath $lk -Config $gate.Config
+            $lkFull = ConvertTo-CanonicalWritePath -TargetPath $lk -Config $gate.Config -BaseCwd $subBaseCwd
             if ($lkFull) { $lk = $lkFull.ToLowerInvariant() }
             if ($expandedHere.ContainsKey($lk)) { continue }
-            $sub = Expand-ScriptFile -ScriptPath $inv.ScriptPath -WrapperText $text
+            $sub = Expand-ScriptFile -ScriptPath $inv.ScriptPath -WrapperText $text -Runner $Runner `
+                -BashAst:$BashAst -Remote:$Remote -RemoteHost $RemoteHost -Depth ($Depth + 1) `
+                -Session $Session -BaseCwd $subBaseCwd
             if (@($sub | Where-Object { $_.PSObject.Properties['OriginScript'] }).Count -gt 0) {
                 $expandedHere[$lk] = $true
                 # SUCCEEDED: emit a NESTED-WRAPPER entry (resolves read_only via the
@@ -2004,6 +2147,32 @@ function Find-NestedCommands {
             }
         }
         return $nested
+    }
+
+    # bash/sh/dot-source SCRIPT operand (bash-ast design 8.8 item 2), LEGACY pass.
+    # Mirrors the pwsh -File drilldown arm above: when the gate is armed for the
+    # bash runner, open the script and emit its statements as-if-typed. The
+    # COMBINE parentTexts filter then drops the 'bash ./x.sh' segment itself, so
+    # the Resolver's shell-script-operand gate never mints the blanket
+    # "not inspected" ask for a script we actually read.
+    # NO wrapper entry here (unlike pwsh -File): the full 'bash ./x.sh' text would
+    # re-enter this very gate and ask again, so the statements REPLACE it.
+    # $null (gate off / runner not listed / trusted path) => fall through, so
+    # every existing suite is byte-identical.
+    if ($trimmed -match '^(?:bash|sh|dash|zsh|ksh|ash|mksh)\s|^(?:source|\.)\s') {
+        $inv = Find-ScriptRunnerInvocation -SegmentText $trimmed
+        if ($inv) {
+            $expanded = Expand-ScriptFile -ScriptPath $inv.ScriptPath -WrapperText $trimmed -Runner 'bash'
+            if ($null -ne $expanded) {
+                if (@($expanded | Where-Object { $_.PSObject.Properties['OriginScript'] }).Count -gt 0) {
+                    foreach ($e in $expanded) { $nested += $e }
+                }
+                else {
+                    $nested += $expanded[0]
+                }
+                return $nested
+            }
+        }
     }
 
     # bash [-opts] -<bundle-with-c> '<inner>' or sh variant (v6 1c: closed
@@ -2719,7 +2888,12 @@ function ConvertTo-CanonicalWritePath {
     #>
     param(
         [string]$TargetPath,
-        $Config
+        $Config,
+        # Optional anchor override (bash-ast design 8.8 item 5): statements inside
+        # an expanded script resolve relative paths against the SCRIPT's own
+        # directory, not the project cwd. Must carry a trailing separator when set
+        # (same convention as $Config._cwd). Empty => $Config._cwd (today's behavior).
+        [string]$BaseCwd = ''
     )
     if (-not $TargetPath) { return $null }
     $sep = [System.IO.Path]::DirectorySeparatorChar
@@ -2731,7 +2905,8 @@ function ConvertTo-CanonicalWritePath {
     $isHome = $resolved.StartsWith('~')
     $isPosix = $resolved.StartsWith('/')
     if (-not $isHome -and -not $isPosix -and $resolved -notmatch '^[A-Za-z]:[\\/]' -and $resolved -notmatch '^[\\/]') {
-        $resolved = "$($Config._cwd)$resolved"
+        $anchor = if ($BaseCwd) { $BaseCwd } else { "$($Config._cwd)" }
+        $resolved = "$anchor$resolved"
     }
     if ($isPosix) {
         # Section 9.3 item 1 (D-7 item 4): collapse "." and ".." lexically for

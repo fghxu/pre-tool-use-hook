@@ -1431,18 +1431,20 @@ function Load-Config {
             $sdEnabled = [bool]$sdRaw.enabled
         }
         # runners: array of strings; every entry in the implemented set. The set
-        # MUST stay in sync with $script:ScriptRunnerMatchers (Parser.ps1) - v1
-        # ships exactly one runner ('powershell'). Omitted => all implemented.
-        # An explicitly EMPTY array throws: it would arm zero matchers and
-        # silently turn enabled:true into a no-op (RUL-6).
+        # MUST stay in sync with $script:ScriptRunnerMatchers (Parser.ps1) -
+        # 'powershell' (pwsh -File) and 'bash' (bash-ast design 8.8). Omitted =>
+        # the legacy default 'powershell' ONLY (bash must be opted in explicitly,
+        # design 8.8 item 1). An explicitly EMPTY array throws: it would arm zero
+        # matchers and silently turn enabled:true into a no-op (RUL-6).
+        $sdImplementedRunners = @('powershell', 'bash')
         $sdRunners = @('powershell')
         if (Get-Member -InputObject $sdRaw -Name 'runners' -MemberType NoteProperty -ErrorAction SilentlyContinue) {
             if ($sdRaw.runners -isnot [array]) { throw "Configuration validation failed: script_drilldown.runners must be an array" }
             $sdRunners = @()
             foreach ($r in $sdRaw.runners) {
                 $rn = "$($r)".Trim().ToLowerInvariant()
-                if ($rn -ne 'powershell') {
-                    throw "Configuration validation failed: script_drilldown.runners: unknown runner '$($r)' (implemented: powershell)"
+                if ($sdImplementedRunners -notcontains $rn) {
+                    throw "Configuration validation failed: script_drilldown.runners: unknown runner '$($r)' (implemented: $($sdImplementedRunners -join ', '))"
                 }
                 if ($sdRunners -notcontains $rn) { $sdRunners += $rn }
             }

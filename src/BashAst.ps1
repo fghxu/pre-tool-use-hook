@@ -274,7 +274,7 @@ function Get-BashAst {
 }
 
 function New-BashAstAsk {
-    param([string]$Command, [string]$Reason, [string]$DisplayText = '')
+    param([string]$Command, [string]$Reason, [string]$DisplayText = '', [int]$Line = 1)
     return [PSCustomObject]@{
         Command = $Command
         Decision = 'ask'
@@ -287,7 +287,7 @@ function New-BashAstAsk {
         ArgvStatic = @()
         RemoteHost = $null
         DisplayText = $DisplayText
-        Line = 1
+        Line = $Line
     }
 }
 
@@ -317,6 +317,192 @@ function New-BashAstResult {
 function New-BashAstAllow {
     param($Invocation, [string]$Command, [string]$Reason, [string]$Tier = 'read_only', [string]$MatchedPattern = $null, [string]$Risk = 'none')
     return New-BashAstResult -Invocation $Invocation -Command $Command -Decision 'allow' -Reason $Reason -Tier $Tier -MatchedPattern $MatchedPattern -Risk $Risk
+}
+
+# =============================================================================
+# Script drilldown for the bash runner (bash-ast design Section 8.8)
+#
+# The drilldown ENGINE (Expand-ScriptFile, Parser.ps1) is shared with the
+# PowerShell runner; these helpers are the bash-side adapters: they decide when
+# a bash invocation's script operand / stdin carries inspectable code, call the
+# engine, and convert its entries into bash-ast result entries.
+# =============================================================================
+
+function Test-BashAstDrilldownArmed {
+    # True only when the gate exists, is enabled, and lists the bash runner.
+    # Everything else (no gate, disabled, powershell-only) keeps today's
+    # fail-closed "not inspected" asks byte-identical.
+    $gate = $script:ScriptDrilldown
+    if (-not $gate -or -not [bool]$gate.Enabled) { return $false }
+    return (@($gate.Runners) -contains 'bash')
+}
+
+function Test-BashAstArgLiteral {
+    # Is argv[Index] a fully static, non-glob, non-indirect word? (The sidecar
+    # already proved it, but the arrays can be shorter than argv.)
+    param($Invocation, [int]$Index)
+    $static = @($Invocation.argv_static)
+    $glob = @($Invocation.argv_glob)
+    $indirect = @($Invocation.argv_indirect)
+    if ($Index -lt 0 -or $Index -ge $static.Count) { return $false }
+    if (-not [bool]$static[$Index]) { return $false }
+    if ($Index -lt $glob.Count -and [bool]$glob[$Index]) { return $false }
+    if ($Index -lt $indirect.Count -and [bool]$indirect[$Index]) { return $false }
+    return $true
+}
+
+function Resolve-BashAstPipelineProducer {
+    # Section 8.8 item 3: 'cat <literal> | bash' carries the script on stdin even
+    # though the sidecar models a pipe as no stdin at all. The producer must be
+    # the stage DIRECTLY before the sink, a single static cat/type/Get-Content of
+    # exactly one literal path (no wildcard, no expansion, no redirect). Anything
+    # else stays a pipe and asks.
+    param($Session)
+    $prev = $Session.PrevInvocation
+    if ($null -eq $prev) { return $null }
+    if (@($prev.context) -notcontains 'pipeline stage') { return $null }
+    if (@($prev.stdin).Count -gt 0 -or @($prev.redirects).Count -gt 0 -or @($prev.assignments).Count -gt 0) { return $null }
+    $h = "$($prev.head)".ToLowerInvariant()
+    if ($h -notin @('cat', 'type', 'get-content', 'gc')) { return $null }
+    if (@($prev.argv).Count -ne 2) { return $null }
+    if (-not (Test-BashAstArgLiteral -Invocation $prev -Index 1)) { return $null }
+    $path = "$(@($prev.argv)[1])"
+    if (-not $path -or $path -match '[*?\[\]{}$|&<>`''"()]') { return $null }
+    return $path
+}
+
+function Resolve-BashAstStdinCode {
+    # What (if anything) arrives on this invocation's stdin that could be code?
+    #   file  - an explicit '<' read redirect, or a static cat/Get-Content producer
+    #   text  - a fully quoted (non-expanding) heredoc / herestring
+    # Anything dynamic returns $null so the caller keeps the fail-closed ask.
+    param($Invocation, $Session)
+    foreach ($sd in @($Invocation.stdin)) {
+        $kind = "$($sd.kind)"
+        if ($kind -eq 'file' -and [bool]$sd.static) {
+            return [PSCustomObject]@{ Kind = 'file'; Value = "$($sd.path)" }
+        }
+        if ($kind -eq 'heredoc' -and [bool]$sd.static) {
+            return [PSCustomObject]@{ Kind = 'text'; Value = "$($sd.text)" }
+        }
+        if ($kind -eq 'herestring' -and [bool]$sd.static) {
+            return [PSCustomObject]@{ Kind = 'text'; Value = "$($sd.text)" }
+        }
+    }
+    if (@($Invocation.stdin).Count -eq 0 -and @($Invocation.context) -contains 'pipeline stage') {
+        $p = Resolve-BashAstPipelineProducer -Session $Session
+        if ($p) { return [PSCustomObject]@{ Kind = 'file'; Value = $p } }
+    }
+    return $null
+}
+
+function Resolve-BashAstPowerShellProducer {
+    # PowerShell-outer-shell twin of Resolve-BashAstPipelineProducer (8.8 item 3):
+    # 'Get-Content .\f.sh | bash -s' feeds f.sh to the sink's stdin. Returns the
+    # path, or $null when the stage before the sink is not exactly one static
+    # cat/type/Get-Content of one literal, wildcard-free path.
+    param($PipelineAst, [int]$SinkIndex)
+    if ($SinkIndex -lt 1) { return $null }
+    $prev = $PipelineAst.PipelineElements[$SinkIndex - 1]
+    if (-not ($prev -is [System.Management.Automation.Language.CommandAst])) { return $null }
+    $els = @($prev.CommandElements)
+    if ($els.Count -ne 2) { return $null }
+    if (-not ($els[0] -is [System.Management.Automation.Language.StringConstantExpressionAst])) { return $null }
+    if ("$($els[0].Value)".ToLowerInvariant() -notin @('cat', 'type', 'get-content', 'gc')) { return $null }
+    if (-not ($els[1] -is [System.Management.Automation.Language.StringConstantExpressionAst])) { return $null }
+    $path = "$($els[1].Value)"
+    if (-not $path -or $path -match '[*?\[\]{}$|&<>`''"()]') { return $null }
+    return $path
+}
+
+function Resolve-BashAstStdinDrilldown {
+    # A shell that reads its code from stdin (bash -s, ssh 'sh -s' < f, cat f |
+    # bash). When the stdin is inspectable the drilldown classifies the CONTENT
+    # instead of asking: a static file (explicit '<' or a cat/Get-Content
+    # producer) is read through the engine; a fully quoted heredoc/herestring is
+    # parsed directly. Dynamic heredocs, expansions and real pipes stay asks.
+    param(
+        $Invocation,
+        $Session,
+        $Config,
+        [bool]$Remote = $false,
+        [string]$RemoteHost = $null,
+        [int]$Depth = 0,
+        [string]$Cwd = '',
+        # The content runs on the far side (ssh forwards stdin to the remote
+        # shell), so the script file is read locally but classified remotely.
+        [bool]$ContentRemote = $false,
+        [string]$ContentCwd = ''
+    )
+    if (-not (Test-BashAstDrilldownArmed)) { return $null }
+    $sd = Resolve-BashAstStdinCode -Invocation $Invocation -Session $Session
+    if (-not $sd) { return $null }
+    if ($sd.Kind -eq 'file') {
+        $cwd = if ($ContentCwd) { $ContentCwd } elseif ($ContentRemote) { '~' } else { '' }
+        return Invoke-BashAstDrilldown -Path $sd.Value -WrapperText $Invocation.canonical -Session $Session `
+            -Remote $ContentRemote -RemoteHost $RemoteHost -Depth $Depth -ContentCwd $cwd
+    }
+    # Quoted heredoc / herestring: the shell performs no expansion, so the text
+    # IS the code. It runs in the shell the invocation starts, so scope cwd.
+    $text = $sd.Value
+    if (-not $text.Trim()) { return $null }
+    $nested = BashFrontEnd -Text $text -IsRemote $Remote -Cwd $Cwd -Depth ($Depth + 1) -Config $Config -Session $Session -RemoteHost $RemoteHost -Scoped
+    if (@($nested).Count -eq 0) { return $null }
+    return @($nested)
+}
+
+function Invoke-BashAstDrilldown {
+    # Run the shared drilldown engine on a bash script file and hand back
+    # bash-ast-shaped entries. $null => the caller must keep today's ask (gate
+    # off, runner not listed, path trusted, or nothing inspectable).
+    param(
+        [string]$Path,
+        [string]$WrapperText,
+        $Session,
+        [bool]$Remote = $false,
+        [string]$RemoteHost = $null,
+        [int]$Depth = 0,
+        [string]$ContentCwd = ''
+    )
+    if (-not (Test-BashAstDrilldownArmed)) { return $null }
+    if (-not $Path) { return $null }
+    # A script's OWN statements resolve their relative paths against the script's
+    # directory; Expand-ScriptFile publishes that anchor on the session while it
+    # classifies the content (8.8 item 5), so a nested 'source ./loop-b.sh' finds
+    # its sibling instead of the project cwd.
+    $baseCwd = ''
+    if ($Session.PSObject.Properties['DrilldownBaseCwd']) { $baseCwd = "$($Session.DrilldownBaseCwd)" }
+    $entries = Expand-ScriptFile -ScriptPath $Path -WrapperText $WrapperText -Runner 'bash' -BashAst `
+        -Remote $Remote -RemoteHost $RemoteHost -Depth $Depth -Session $Session -Cwd $ContentCwd -BaseCwd $baseCwd
+    if ($null -eq $entries) { return $null }
+    $out = @()
+    foreach ($e in @($entries)) {
+        if ($e.PSObject.Properties['AtomicReason']) {
+            # Engine FAILURE entry: the reason is a complete diagnostic (loop,
+            # cap, size, not-found) and must reach the user VERBATIM, so it is
+            # not run through the §6-2 script template.
+            $out += [PSCustomObject]@{
+                Command        = "$($e.CommandText)"
+                Decision       = 'ask'
+                Reason         = "$($e.AtomicReason)"
+                MatchedPattern = 'script-drilldown'
+                Risk           = 'unknown'
+                Tier           = 'unclassified'
+                Origin         = 'bash-ast'
+                Source         = ''
+                Argv           = @()
+                ArgvStatic     = @()
+                RemoteHost     = $RemoteHost
+                DisplayText    = "$($e.CommandText)"
+                Line           = 1
+                DrilldownFailure = $true
+            }
+            continue
+        }
+        $out += $e
+    }
+    if (@($out).Count -eq 0) { return $null }
+    return $out
 }
 
 function Resolve-BashAstPath {
@@ -444,12 +630,12 @@ function Resolve-BashAstDeletion {
         $static = if ($index -ge 0 -and $index -lt @($Invocation.argv_static).Count) { [bool]$Invocation.argv_static[$index] } else { $true }
         $glob = if ($index -ge 0 -and $index -lt @($Invocation.argv_glob).Count) { [bool]$Invocation.argv_glob[$index] } else { $false }
         if (-not $static -or $glob -or $target -match '[$*?\[\]{}]') {
-            $results += New-BashAstAsk -Command $Invocation.canonical -Reason "dynamic or glob deletion target: $target"
+            $results += New-BashAstAsk -Command $Invocation.canonical -Reason "dynamic or glob deletion target: $target" -Line ([int]$Invocation.line)
             continue
         }
         $policy = Resolve-BashAstPath -Path $target -Config $Config -Remote $Remote -Cwd $Cwd -Verb 'delete of'
         if ($policy.Decision -eq 'ask') {
-            $results += New-BashAstAsk -Command $Invocation.canonical -Reason $policy.Reason
+            $results += New-BashAstAsk -Command $Invocation.canonical -Reason $policy.Reason -Line ([int]$Invocation.line)
         }
         else {
             $results += New-BashAstAllow -Invocation $Invocation -Command $Invocation.canonical -Reason $policy.Reason -Tier 'editable_delete' -MatchedPattern $Invocation.head -Risk 'low'
@@ -990,9 +1176,10 @@ function Expand-BashInvocation {
         $index = 1
         $code = $null
         $scriptOperand = $null
+        $scriptIndex = -1
         while ($index -lt $argv.Count) {
             $arg = "$($argv[$index])"
-            if ($arg -eq '--') { $index++; if ($index -lt $argv.Count) { $scriptOperand = $argv[$index] }; break }
+            if ($arg -eq '--') { $index++; if ($index -lt $argv.Count) { $scriptOperand = "$($argv[$index])"; $scriptIndex = $index }; break }
             if ($arg -in @('--rcfile', '--init-file')) {
                 $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'shell startup file is not inspected')) | Out-Null
                 return $results.ToArray()
@@ -1002,10 +1189,18 @@ function Expand-BashInvocation {
                 if (($index + 1) -lt $argv.Count) { $code = "$($argv[$index + 1])" }
                 break
             }
-            if (-not $arg.StartsWith('-')) { $scriptOperand = $arg; break }
+            if (-not $arg.StartsWith('-')) { $scriptOperand = "$arg"; $scriptIndex = $index; break }
             $index++
         }
         if ($scriptOperand) {
+            # 8.8 item 4: the first non-option word IS the script, so the
+            # drilldown can read it. Otherwise (gate off, dynamic path, trusted)
+            # the fail-closed ask below stays exactly as before.
+            $dd = $null
+            if ($scriptIndex -ge 0 -and (Test-BashAstArgLiteral -Invocation $Invocation -Index $scriptIndex)) {
+                $dd = Invoke-BashAstDrilldown -Path $scriptOperand -WrapperText $Invocation.canonical -Session $Session -Remote $Remote -RemoteHost $RemoteHost -Depth $Depth
+            }
+            if ($dd) { foreach ($item in @($dd)) { $results.Add($item) | Out-Null }; return $results.ToArray() }
             $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "shell script file execution not inspected: $scriptOperand")) | Out-Null
         }
         elseif ($code) {
@@ -1013,7 +1208,9 @@ function Expand-BashInvocation {
             foreach ($item in $nested) { $results.Add($item) | Out-Null }
         }
         elseif (@($Invocation.stdin).Count -gt 0 -or $Invocation.context -contains 'pipeline stage') {
-            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "$($Invocation.head) reads code from stdin (fail-closed)")) | Out-Null
+            $dd = Resolve-BashAstStdinDrilldown -Invocation $Invocation -Session $Session -Config $config -Remote $Remote -RemoteHost $RemoteHost -Depth $Depth -Cwd $workingCwd
+            if ($dd) { foreach ($item in @($dd)) { $results.Add($item) | Out-Null }; return $results.ToArray() }
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason "$($Invocation.head) script code from stdin is not inspected (fail-closed)")) | Out-Null
         }
         return $results.ToArray()
     }
@@ -1172,8 +1369,11 @@ function Expand-BashInvocation {
             foreach ($item in $nested) { $results.Add($item) | Out-Null }
         }
         if (@($Invocation.stdin).Count -gt 0 -or $Invocation.context -contains 'pipeline stage') {
-            # ssh forwards stdin to the remote side, where it can be code.
-            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'ssh reads code from stdin (fail-closed)')) | Out-Null
+            # ssh forwards stdin to the remote side, where it can be code. The
+            # file is read LOCALLY but its statements run REMOTELY (8.8 item 3).
+            $dd = Resolve-BashAstStdinDrilldown -Invocation $Invocation -Session $Session -Config $config -Remote $true -RemoteHost $remoteHostName -Depth $Depth -Cwd '~' -ContentRemote $true -ContentCwd '~'
+            if ($dd) { foreach ($item in @($dd)) { $results.Add($item) | Out-Null }; return $results.ToArray() }
+            $results.Add((New-BashAstAsk -Command $Invocation.canonical -Reason 'ssh script code from stdin is not inspected (fail-closed)')) | Out-Null
         }
         return $results.ToArray()
     }
@@ -1349,6 +1549,17 @@ function Expand-BashInvocation {
         return $results.ToArray()
     }
 
+    if ($Invocation.head -in @('source', '.')) {
+        # 8.8 item 2: 'source FILE' / '. FILE' run FILE in THIS shell, so the
+        # drilldown reads it. A dynamic or multi-argument operand stays the
+        # unknown-command fallthrough below.
+        $dd = $null
+        if ($argv.Count -eq 2 -and (Test-BashAstArgLiteral -Invocation $Invocation -Index 1)) {
+            $dd = Invoke-BashAstDrilldown -Path "$($argv[1])" -WrapperText $Invocation.canonical -Session $Session -Remote $Remote -RemoteHost $RemoteHost -Depth $Depth
+        }
+        if ($dd) { foreach ($item in @($dd)) { $results.Add($item) | Out-Null }; return $results.ToArray() }
+    }
+
     $commandText = $Invocation.canonical
     $domain = Get-CommandDomain -Command $commandText
     if ($domain -eq 'powershell') { $domain = 'linux' }
@@ -1393,6 +1604,9 @@ function BashFrontEnd {
     }
     $savedLocalCwd = $Session.LocalCwd
     $savedRemoteCwd = $Session.RemoteCwd
+    # PrevInvocation is scoped to THIS text's invocation list; a nested
+    # BashFrontEnd (bash -c, ssh remote text) must not leave its own tail behind.
+    $savedPrevInv = $Session.PrevInvocation
     try {
         $scopeCwd = if ($CwdUnknown) { $null }
                     elseif ($Cwd) { $Cwd }
@@ -1402,6 +1616,7 @@ function BashFrontEnd {
         foreach ($name in @($answer.functions)) { $Session.Functions[$name] = $true }
         $loopWrites = @($answer.loop_writes)
         $loopWriteIdx = 0
+        $prevInv = $null
         $results = [System.Collections.Generic.List[object]]::new()
         foreach ($invocation in @($answer.invocations)) {
             $invocation | Add-Member -MemberType NoteProperty -Name 'DisplayText' -Value $(if ($IsRemote -and $RemoteHost) { "<ssh:$RemoteHost>" } else { '' }) -Force
@@ -1420,6 +1635,11 @@ function BashFrontEnd {
                 $prevLocalCwd = $Session.LocalCwd
                 $prevRemoteCwd = $Session.RemoteCwd
             }
+            # The sidecar models 'cat f | bash' as two stages with NO stdin on
+            # either, so a shell stage must be able to look at the stage directly
+            # before it (8.8 item 3 producer rule).
+            $Session | Add-Member -Force NoteProperty 'PrevInvocation' $prevInv
+            $prevInv = $invocation
             $expanded = Expand-BashInvocation -Invocation $invocation -Session $Session -Remote $IsRemote -RemoteHost $RemoteHost -Depth $Depth
             if ($invScoped) {
                 $Session.LocalCwd = $prevLocalCwd
@@ -1436,6 +1656,7 @@ function BashFrontEnd {
             $Session.LocalCwd = $savedLocalCwd
             $Session.RemoteCwd = $savedRemoteCwd
         }
+        $Session | Add-Member -Force NoteProperty 'PrevInvocation' $savedPrevInv
     }
 }
 

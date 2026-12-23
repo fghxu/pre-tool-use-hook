@@ -459,9 +459,12 @@ function Invoke-BashBridge {
 
             # Pipeline sink detection: the last stage of a multi-stage pipeline.
             $isSink = $false
+            $sinkPipeline = $null
+            $sinkIndex = -1
             $parent = $cmdAst.Parent
             if ($parent -is [System.Management.Automation.Language.PipelineAst] -and $parent.PipelineElements.Count -gt 1) {
-                if ($parent.PipelineElements[$parent.PipelineElements.Count - 1] -eq $cmdAst) { $isSink = $true }
+                $sinkIndex = $parent.PipelineElements.IndexOf($cmdAst)
+                if ($sinkIndex -eq ($parent.PipelineElements.Count - 1)) { $isSink = $true; $sinkPipeline = $parent }
             }
 
             # PowerShell redirect on a wrapper is a LOCAL write (design 8.7 3d).
@@ -485,6 +488,12 @@ function Invoke-BashBridge {
             }
 
             foreach ($m in $modes) {
+                # 'both' mode parses the SAME wrapper twice (standard + legacy argv
+                # rules). Each parse is a complete alternative view of the command,
+                # so each must start from a clean drilldown baseline - otherwise the
+                # second parse re-reads a script the first already claimed and mints
+                # a spurious "recursive script invocation detected".
+                Reset-ScriptDrilldownState
                 $native = Get-NativeArgv -CommandAst $cmdAst -Mode $m
                 if ($native.Reject) {
                     $subResults.Add((New-BashAstAsk -Command $command -Reason "PowerShell native argument passing not analysable ($($native.Reject))")) | Out-Null
@@ -495,6 +504,15 @@ function Invoke-BashBridge {
                 $fullArgv = @($head) + @($native.Argv)
                 $fullDyn = @($false) + @($native.Dynamic)
                 $inv = New-BashAstNativeInvocation -Argv $fullArgv -Dynamic $fullDyn -IsPipelineSink $isSink
+                if ($isSink -and $sinkPipeline) {
+                    # 'Get-Content .\f.sh | bash -s': PowerShell's own AST proves
+                    # the producer is one static file read, so the sink's stdin is
+                    # a FILE the drilldown can inspect (8.8 item 3).
+                    $producer = Resolve-BashAstPowerShellProducer -PipelineAst $sinkPipeline -SinkIndex $sinkIndex
+                    if ($producer) {
+                        $inv.stdin = @([PSCustomObject]@{ kind = 'file'; path = $producer; static = $true })
+                    }
+                }
                 $entries = @(Expand-BashInvocation -Invocation $inv -Session $session -Remote $false -RemoteHost $null -Depth 0 -Cwd "$($Config._cwd)")
                 foreach ($e in $entries) { $subResults.Add($e) | Out-Null }
             }
