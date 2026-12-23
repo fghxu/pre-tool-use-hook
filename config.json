@@ -87,6 +87,28 @@
   },
 
 
+  "_comment_bash_ast": "Bash AST classifier (tree-sitter-bash sidecar). classifier: 'ast' (default) parses every bash-bearing command with the sidecar and lets it decide; 'legacy' keeps the regex engine and only logs the AST result alongside (dual-run). log_both: also run+log the other classifier. executable: Python interpreter of the dedicated venv (empty => $HOME/.pretoolhook/venv-bash-ast/Scripts/python.exe, the Install-BashAst.ps1 default). tree_sitter_bash_path: optional per-PC clone path (install + version cross-check only; set it in config.local.json). on_unavailable: 'ask' (fail-closed) or 'legacy' (fall back to the regex engine) when the sidecar cannot start. arithmetic_values: 'strict' asks on run-time-only arithmetic unless provably numeric; 'lenient' trusts command/env-sourced values. Rollback is one word: classifier 'legacy'. See docs/superpowers/specs/2026-12-22/bash-ast-linux-design.md.",
+  "bash_ast": {
+    "classifier": "ast",
+    "log_both": true,
+    "executable": "",
+    "tree_sitter_bash_path": "",
+    "expected_versions": {
+      "tree_sitter": "0.25.2",
+      "tree_sitter_bash": "0.25.1"
+    },
+    "startup_timeout_ms": 2000,
+    "request_timeout_ms": 500,
+    "max_wall_ms": 2200,
+    "max_text_bytes": 65536,
+    "max_requests_per_call": 64,
+    "max_depth": 4,
+    "arithmetic_values": "strict",
+    "on_unavailable": "ask",
+    "dynamic_args_safe": ["cat", "head", "tail", "wc", "ls", "stat", "file", "du", "df", "echo", "grep", "egrep", "fgrep", "zgrep", "basename", "dirname", "readlink", "realpath", "test", "["]
+  },
+
+
   "_comment_trusted_programs": "Programs trusted to run. Matched AFTER decomposition, against the program token of each decomposed sub-command (the & call-target / first token). A match grants 'allow' for that sub-command ONLY IF no modifying command also appears in its arguments or sibling statements (Option B: args are scanned; unknown args ignored). Entry forms: full path, partial path (path-suffix match; '/' and '\\' are equivalent), or bare name (basename match). Case-insensitive. Covers the & path / bare-path invocation forms; pwsh -File is NOT unwrapped (those invocations are already allowed by the pwsh read_only pattern). The entries below are the project's OWN dev/test scripts (tracked in the repo, used by the test suites); add any machine-specific programs in your private config.local.json (see _comment_local_override).",
   "trusted_programs": [
 	"TestRunner.ps1",
